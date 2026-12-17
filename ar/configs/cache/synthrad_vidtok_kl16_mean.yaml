@@ -18,7 +18,7 @@ precompute:
 data:
   dataset: synthrad
   split: train
-  manifest: examples/synthrad_input.json
+  manifest: ar/configs/cache/examples/synthrad_input.json
   data_root: data/synthrad
   preprocessing_config: vidtok_rec/configs/vidtok_kl488_synthrad_evaluate.yaml
   train_datalist: data/manifests/synthrad_train.json

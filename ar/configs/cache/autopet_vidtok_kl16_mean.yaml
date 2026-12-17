@@ -18,7 +18,7 @@ precompute:
 data:
   dataset: autopet
   split: train
-  manifest: examples/autopet_input.json
+  manifest: ar/configs/cache/examples/autopet_input.json
   data_root: data/autopet
   preprocessing_config: vidtok_rec/configs/vidtok_kl488_autopet_evaluate.yaml
   splits_path: data/autopet/splits_final.json

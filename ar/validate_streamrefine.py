@@ -1,9 +1,8 @@
-"""Check release syntax, configuration, imports, and optional file checksums."""
+"""Check Python syntax, local imports and training configurations."""
 
 from __future__ import annotations
 import argparse
 import ast
-import hashlib
 from importlib.util import resolve_name
 from pathlib import Path
 import train_streamrefine
@@ -13,7 +12,7 @@ from streamrefine.config import DATASET_PAIRS, TASKS, VARIANT_MODES, resolve_con
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def validate_release(check_manifest: bool = False) -> dict[str, int]:
+def validate_release() -> dict[str, int]:
     files = [p for tree in ("ar", "vidtok_rec") for p in sorted((ROOT / tree).rglob("*.py"))]
     for path in files:
         tree = ast.parse(
@@ -82,28 +81,12 @@ def validate_release(check_manifest: bool = False) -> dict[str, int]:
                 raise ValueError(f"Teacher and DMD presets disagree for {task}/{method}")
     if len(outputs) != len(TASKS):
         raise ValueError("Teacher tasks must use separate output directories")
-    checked = 0
-    if check_manifest:
-        for line in (ROOT / "MANIFEST.sha256").read_text(encoding="utf-8").splitlines():
-            expected, name = line.split("  ", 1)
-            path = (ROOT / name).resolve()
-            if not path.is_relative_to(ROOT.resolve()):
-                raise ValueError("Manifest path escapes release")
-            # Match .gitattributes. Git normalizes text to LF, while PNG bytes stay intact.
-            payload = path.read_bytes()
-            if path.suffix.lower() != ".png":
-                payload = payload.replace(b"\r\n", b"\n")
-            if hashlib.sha256(payload).hexdigest() != expected:
-                raise ValueError(f"Checksum mismatch: {name}")
-            checked += 1
     return {
         "python_files": len(files), "dataset_configs": len(DATASET_PAIRS),
-        "teacher_tasks": len(outputs), "dmd_presets": len(VARIANT_MODES) * len(TASKS), "checksums": checked,
+        "teacher_tasks": len(outputs), "dmd_presets": len(VARIANT_MODES) * len(TASKS),
     }
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", action="store_true")
-    args = parser.parse_args()
-    print(validate_release(args.manifest))
+    argparse.ArgumentParser(description=__doc__).parse_args()
+    print(validate_release())

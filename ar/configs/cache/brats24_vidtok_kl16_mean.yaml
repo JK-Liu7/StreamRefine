@@ -18,7 +18,7 @@ precompute:
 data:
   dataset: brats24
   split: train
-  manifest: examples/brats24_input.json
+  manifest: ar/configs/cache/examples/brats24_input.json
   data_root: data/brats24
   preprocessing_config: vidtok_rec/configs/vidtok_kl488_brats24_evaluate.yaml
   train_datalist: data/manifests/brats24_train.json
