@@ -1,4 +1,4 @@
-# StreamRefine
+# <picture><source media="(prefers-reduced-motion: reduce)" srcset="assets/icon.svg#still"><img src="assets/icon.svg" width="40" height="40" align="top" alt=""></picture> StreamRefine
 
 **StreamRefine** is a Continue-to-Check framework for **adaptive iterative 3D medical image translation**.
 
