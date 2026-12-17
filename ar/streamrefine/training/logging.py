@@ -209,6 +209,8 @@ def format_progress(event: str, fields: Mapping[str, Any]) -> str:
         ("flow", "loss_flow_weighted"),
         ("latent", "loss_latent_weighted"),
         ("stop", "loss_stop"),
+        ("dmd", "loss_dmd"),
+        ("fake", "loss_fake_score"),
         ("lr_used", "learning_rate_used"),
         ("grad", "gradient_norm_last_step"),
         ("reached", "mean_reached_states"),

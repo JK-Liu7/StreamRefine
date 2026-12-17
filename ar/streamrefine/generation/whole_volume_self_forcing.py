@@ -1,9 +1,30 @@
-"""Whole-volume Self-Forcing: detached rollout, paired flow query, and committed history. K1 starts from Gaussian noise; later states start from the last committed state."""
+"""Whole-volume Self-Forcing adapter for continuous medical latents.
+
+Algorithmic provenance
+----------------------
+This is a medical-volume adaptation of the official Self-Forcing implementation in
+``pipeline/self_forcing_training.py``.  The preserved algorithmic boundary is:
+
+* generated context is committed detached, including during DMD post-training;
+* each reached outer state receives a separate random-time paired flow query;
+* DMD optionally retains the final N Euler steps of the generated state for the
+  distribution-matching gradient. The full solve still runs exactly once.
+
+The rollout and paired query share the same start. The first refinement
+starts at Gaussian noise and each later one starts at the last detached state.
+
+The official frame blocks, Wan token counts, KV-cache sizes, and discrete diffusion
+timesteps are intentionally not copied.  StreamRefine states are continuous tensors
+``[B,C,D,H,W]`` and trajectories are ``[B,K,C,D,H,W]``.
+"""
 
 from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Protocol, Sequence, TYPE_CHECKING
+
 import torch
+
 from .flow_scheduler import EulerSampleResult, RectifiedFlowScheduler
 
 if TYPE_CHECKING:
@@ -12,6 +33,8 @@ if TYPE_CHECKING:
         PolicyDecision,
         PolicyState,
     )
+
+
 Tensor = torch.Tensor
 
 
@@ -35,19 +58,23 @@ class VolumeVelocityModel(Protocol):
 @dataclass(frozen=True)
 class RolloutResult:
     state: Tensor
+    # Legacy field name: the actual flow start, which need not be Gaussian.
     initial_noise: Tensor
     solver_states: Tensor
     solver_times: Tensor
     num_model_evaluations: int
     source_cache: Any = None
     target_history_cache: Any = None
+    # Same endpoint as state, with its own within-state graph for DMD only.
+    dmd_state: Optional[Tensor] = None
 
 
 @dataclass(frozen=True)
 class PairedGradientQuery:
-    """The only editor-gradient-carrying query for one reached outer state."""
+    """The supervised flow query for one reached outer state."""
 
     noisy_state: Tensor
+    # Legacy field name: the actual analytic flow start.
     noise: Tensor
     flow_time: Tensor
     predicted_velocity: Tensor
@@ -90,9 +117,7 @@ def _require_volume(tensor: Tensor, name: str) -> None:
     if not isinstance(tensor, Tensor):
         raise TypeError(f"{name} must be a torch.Tensor")
     if tensor.ndim != 5:
-        raise ValueError(
-            f"{name} must have shape [B,C,D,H,W], got {tuple(tensor.shape)}"
-        )
+        raise ValueError(f"{name} must have shape [B,C,D,H,W], got {tuple(tensor.shape)}")
     if tensor.shape[0] <= 0 or tensor.shape[1] <= 0:
         raise ValueError(f"{name} must have non-empty batch and channel dimensions")
     if not tensor.is_floating_point():
@@ -101,6 +126,7 @@ def _require_volume(tensor: Tensor, name: str) -> None:
 
 def _any_active_across_ranks(active: Tensor) -> bool:
     """Use one collective per outer state so every rank executes the same calls."""
+
     indicator = active.any().to(dtype=torch.int32)
     if torch.distributed.is_available() and torch.distributed.is_initialized():
         torch.distributed.all_reduce(indicator, op=torch.distributed.ReduceOp.MAX)
@@ -113,6 +139,7 @@ def detached_history(
     reference: Optional[Tensor] = None,
 ) -> Optional[Tensor]:
     """Normalize history to detached ``[B,K,C,D,H,W]`` form."""
+
     if history_states is None:
         return None
     if isinstance(history_states, Tensor):
@@ -126,7 +153,8 @@ def detached_history(
         history = torch.stack(values, dim=1)
     if history.ndim != 6:
         raise ValueError(
-            f"history_states must have shape [B,K,C,D,H,W], got {tuple(history.shape)}"
+            "history_states must have shape [B,K,C,D,H,W], "
+            f"got {tuple(history.shape)}"
         )
     if reference is not None:
         _require_volume(reference, "reference")
@@ -134,7 +162,8 @@ def detached_history(
         actual = (history.shape[0], history.shape[2], *history.shape[3:])
         if actual != expected:
             raise ValueError(
-                f"history state volumes must match the reference, got {actual} versus {expected}"
+                "history state volumes must match the reference, "
+                f"got {actual} versus {expected}"
             )
         if history.device != reference.device:
             raise ValueError("history_states and reference must share a device")
@@ -155,83 +184,28 @@ def _extract_tensor(output: Any, names: Sequence[str], what: str) -> Tensor:
         value = getattr(output, name, None)
         if isinstance(value, Tensor):
             return value
-    raise TypeError(
-        f"model output must expose a tensor {what} through one of {tuple(names)}"
-    )
+    raise TypeError(f"model output must expose a tensor {what} through one of {tuple(names)}")
 
 
 def _extract_velocity(output: Any) -> Tensor:
     return _extract_tensor(
-        output,
-        ("velocity", "predicted_velocity", "velocity_prediction", "model_output"),
-        "velocity",
+        output, ("velocity", "predicted_velocity", "velocity_prediction", "model_output"), "velocity"
     )
 
 
 def _extract_benefit(output: Any) -> Tensor:
     score = _extract_tensor(
-        output,
-        ("benefit_score", "benefit", "predicted_benefit", "stop_score"),
-        "benefit",
+        output, ("benefit_score", "benefit", "predicted_benefit", "stop_score"), "benefit"
     )
     if score.ndim == 2 and score.shape[1] == 1:
         score = score[:, 0]
     if score.ndim != 1:
-        raise ValueError(
-            f"benefit score must have shape [B] or [B,1], got {tuple(score.shape)}"
-        )
+        raise ValueError(f"benefit score must have shape [B] or [B,1], got {tuple(score.shape)}")
     return score
 
 
-def sample_synchronized_exit_indices(
-    num_outer_states: int,
-    num_candidates: int,
-    *,
-    device: torch.device | str,
-    generator: Optional[torch.Generator] = None,
-    same_across_states: bool = False,
-    last_candidate_only: bool = False,
-    sync_across_ranks: bool = True,
-) -> Tensor:
-    """Geometry-free form of the official random-exit sampler.
-
-    StreamRefine's active gradient path samples continuous flow times instead.  This
-    helper is kept explicit for provenance tests and any future discrete ablation.
-    """
-    if int(num_outer_states) <= 0 or int(num_candidates) <= 0:
-        raise ValueError("num_outer_states and num_candidates must be positive")
-    distributed = (
-        sync_across_ranks
-        and torch.distributed.is_available()
-        and torch.distributed.is_initialized()
-    )
-    rank = torch.distributed.get_rank() if distributed else 0
-    count = 1 if same_across_states else int(num_outer_states)
-    if rank == 0:
-        if last_candidate_only:
-            indices = torch.full(
-                (count,), int(num_candidates) - 1, device=device, dtype=torch.long
-            )
-        else:
-            indices = torch.randint(
-                0,
-                int(num_candidates),
-                (count,),
-                device=device,
-                dtype=torch.long,
-                generator=generator,
-            )
-    else:
-        indices = torch.empty(count, device=device, dtype=torch.long)
-    if distributed:
-        torch.distributed.broadcast(indices, src=0)
-    if same_across_states:
-        indices = indices.expand(int(num_outer_states)).clone()
-    return indices
-
-
 class WholeVolumeSelfForcing:
-    """Continuous-volume rollout and paired-gradient adapter."""
+    """Rollout and paired flow queries for fixed and adaptive refinement."""
 
     def __init__(
         self,
@@ -240,24 +214,30 @@ class WholeVolumeSelfForcing:
         *,
         inner_steps: int = 4,
         k_max: int = 4,
-        refinement_start: str = "previous_state",
         sync_flow_time_across_ranks: bool = True,
+        dmd_backprop_steps: int = 0,
     ) -> None:
         if int(inner_steps) <= 0 or int(k_max) <= 0:
             raise ValueError("inner_steps and k_max must be positive")
-        if refinement_start != "previous_state":
-            raise ValueError("refinement_start must be 'previous_state'")
+        if (
+            type(dmd_backprop_steps) is not int
+            or not 0 <= dmd_backprop_steps <= int(inner_steps)
+        ):
+            raise ValueError("dmd_backprop_steps must be an integer in [0, inner_steps]")
         self.model = model
         self.scheduler = scheduler or RectifiedFlowScheduler(inner_steps)
         self.inner_steps = int(inner_steps)
         self.k_max = int(k_max)
-        self.refinement_start = refinement_start
         self.sync_flow_time_across_ranks = bool(sync_flow_time_across_ranks)
+        self.dmd_backprop_steps = dmd_backprop_steps
 
+    @staticmethod
     def _flow_start(
-        self, refinement_step: int, history: Optional[Tensor], noise: Optional[Tensor]
+        refinement_step: int,
+        history: Optional[Tensor],
+        noise: Optional[Tensor],
     ) -> Optional[Tensor]:
-        """Use the last detached committed state for both paths after K1."""
+        """Use the committed history of this trajectory for every state after K1."""
         step = int(refinement_step)
         history_count = 0 if history is None else int(history.shape[1])
         if step <= 0 or history_count != step - 1:
@@ -303,6 +283,8 @@ class WholeVolumeSelfForcing:
             source_cache=source_cache,
             detach_benefit_input=detach_benefit_input,
         )
+        # Keep the generic protocol backward-compatible.  Only models exposing
+        # the target-cache helper enter the incremental path.
         if target_history_cache is not None or cache_target:
             kwargs["target_history_cache"] = target_history_cache
             kwargs["cache_target"] = bool(cache_target)
@@ -316,6 +298,7 @@ class WholeVolumeSelfForcing:
         global_coordinates: Optional[Tensor] = None,
     ) -> Any:
         """Prepare detached static source K/V when the model exposes that API."""
+
         _require_volume(source_state, "source_state")
         model_with_helpers = getattr(self.model, "module", self.model)
         prepare = getattr(model_with_helpers, "prepare_source_cache", None)
@@ -338,6 +321,7 @@ class WholeVolumeSelfForcing:
         source_cache: Any = None,
     ) -> Any:
         """Prepare detached committed-target K/V when the model supports it."""
+
         _require_volume(source_state, "source_state")
         history = detached_history(history_states, reference=source_state)
         model_with_helpers = getattr(self.model, "module", self.model)
@@ -367,7 +351,8 @@ class WholeVolumeSelfForcing:
         target_history_cache: Any = None,
         generator: Optional[torch.Generator] = None,
     ) -> RolloutResult:
-        """Run the complete few-step sampler with no retained editor graph."""
+        """Generate one state, retaining a differentiable endpoint only for DMD."""
+
         _require_volume(source_state, "source_state")
         history = detached_history(history_states, reference=source_state)
         noise = self._flow_start(refinement_step, history, noise)
@@ -381,6 +366,7 @@ class WholeVolumeSelfForcing:
         _require_volume(noise, "noise")
         if noise.shape != source_state.shape or noise.device != source_state.device:
             raise ValueError("rollout noise must match source_state shape and device")
+
         active_source_cache = source_cache
         if active_source_cache is None:
             active_source_cache = self.prepare_source_cache(
@@ -399,36 +385,44 @@ class WholeVolumeSelfForcing:
                 source_cache=active_source_cache,
             )
             target_cache_was_prepared = active_target_cache is not None
-        with torch.no_grad():
-            result: EulerSampleResult = self.scheduler.euler_sample(
-                lambda current, flow_time: _extract_velocity(
-                    self._model_forward(
-                        current,
-                        source_state,
-                        flow_time,
-                        refinement_step,
-                        history_states=history,
-                        valid_mask=valid_mask,
-                        global_coordinates=global_coordinates,
-                        source_cache=active_source_cache,
-                        target_history_cache=active_target_cache,
-                        cache_target=False,
-                        detach_benefit_input=True,
-                    )
-                ),
-                noise.detach(),
-                num_steps=self.inner_steps,
+
+        def velocity(current: Tensor, flow_time: Tensor) -> Tensor:
+            # Detached source K/V is valid only in the no-grad prefix. Recompute
+            # projections in the differentiable suffix, keeping history frozen.
+            output = self._model_forward(
+                current,
+                source_state,
+                flow_time,
+                refinement_step,
+                history_states=history,
+                valid_mask=valid_mask,
+                global_coordinates=global_coordinates,
+                source_cache=None if torch.is_grad_enabled() else active_source_cache,
+                target_history_cache=active_target_cache,
+                cache_target=False,
+                detach_benefit_input=True,
             )
+            return _extract_velocity(output)
+
+        result: EulerSampleResult = self.scheduler.euler_sample(
+            velocity,
+            noise.detach(),
+            num_steps=self.inner_steps,
+            backprop_steps=self.dmd_backprop_steps,
+        )
         return RolloutResult(
             state=result.final_state.detach(),
+            dmd_state=result.final_state if self.dmd_backprop_steps else None,
             initial_noise=noise.detach(),
             solver_states=result.states.detach(),
             solver_times=result.times.detach(),
-            num_model_evaluations=result.num_model_evaluations
-            + (
-                0
-                if not target_cache_was_prepared or history is None
-                else int(history.shape[1])
+            num_model_evaluations=(
+                result.num_model_evaluations
+                + (
+                    0
+                    if not target_cache_was_prepared or history is None
+                    else int(history.shape[1])
+                )
             ),
             source_cache=active_source_cache,
             target_history_cache=active_target_cache,
@@ -451,17 +445,16 @@ class WholeVolumeSelfForcing:
         generator: Optional[torch.Generator] = None,
     ) -> PairedGradientQuery:
         """Execute one differentiable analytic flow query for a reached outer state."""
+
         _require_volume(source_state, "source_state")
         _require_volume(target_state, "target_state")
-        if (
-            target_state.shape != source_state.shape
-            or target_state.device != source_state.device
-        ):
+        if target_state.shape != source_state.shape or target_state.device != source_state.device:
             raise ValueError("target_state must match source_state shape and device")
         if source_cache is not None:
             raise ValueError(
-                "paired_gradient_query must recompute source K/V; a detached source_cache would cut editor gradients"
-            )
+                "paired_gradient_query must recompute source K/V; a detached source_cache "
+                "would cut editor gradients"
+        )
         history = detached_history(history_states, reference=source_state)
         noise = self._flow_start(refinement_step, history, noise)
         active_target_cache = target_history_cache
@@ -537,6 +530,7 @@ class WholeVolumeSelfForcing:
         valid-mask-pooled hidden representation before its benefit head.  This keeps
         benefit gradients out of the editor while preserving head gradients.
         """
+
         _require_volume(clean_rollout_state, "clean_rollout_state")
         _require_volume(source_state, "source_state")
         if clean_rollout_state.shape != source_state.shape:
@@ -552,9 +546,13 @@ class WholeVolumeSelfForcing:
                 source_cache=source_cache,
             )
         should_cache_target = bool(cache_target and active_target_cache is not None)
+        # DDP owns gradient synchronization for the paired forward; helper methods
+        # live on its wrapped module and deliberately encode under no_grad.
         model_with_helpers = getattr(self.model, "module", self.model)
         score_clean_state = getattr(model_with_helpers, "score_clean_state", None)
         if callable(score_clean_state):
+            # VolumeCausalDiT's explicit path encodes the editor under no_grad and
+            # then applies only the trainable scalar readout outside that context.
             score_kwargs = dict(
                 clean_state=clean_rollout_state.detach(),
                 source_state=source_state,
@@ -570,6 +568,8 @@ class WholeVolumeSelfForcing:
                 score_kwargs["cache_target"] = should_cache_target
             output = score_clean_state(**score_kwargs)
         else:
+            # Generic protocol fallback.  Compatible models must implement
+            # detach_benefit_input=True at the pooled-hidden/head boundary.
             time = torch.ones(
                 clean_rollout_state.shape[0],
                 device=clean_rollout_state.device,
@@ -590,9 +590,7 @@ class WholeVolumeSelfForcing:
             )
         score = _extract_benefit(output)
         if score.shape[0] != clean_rollout_state.shape[0]:
-            raise ValueError(
-                "benefit score batch size does not match the rollout state"
-            )
+            raise ValueError("benefit score batch size does not match the rollout state")
         return score
 
     def training_step(
@@ -603,7 +601,6 @@ class WholeVolumeSelfForcing:
         refinement_step: int,
         history_states: Optional[Tensor | Sequence[Tensor]] = None,
         rollout_noise: Optional[Tensor] = None,
-        paired_noise: Optional[Tensor] = None,
         paired_flow_time: Optional[Tensor | float] = None,
         reached_mask: Optional[Tensor] = None,
         valid_mask: Optional[Tensor] = None,
@@ -613,6 +610,7 @@ class WholeVolumeSelfForcing:
         generator: Optional[torch.Generator] = None,
     ) -> SelfForcingStep:
         """Run the explicit rollout, paired-gradient, and benefit-head paths once."""
+
         history = detached_history(history_states, reference=source_state)
         rollout = self.rollout_state(
             source_state,
@@ -630,21 +628,23 @@ class WholeVolumeSelfForcing:
             target_state,
             refinement_step=refinement_step,
             history_states=history,
-            noise=paired_noise,
+            # Appendix B.3 uses the actual generated start, including the K1
+            # noise draw, but samples a fresh time for the paired regression.
+            noise=rollout.initial_noise,
             flow_time=paired_flow_time,
             reached_mask=reached_mask,
             valid_mask=valid_mask,
             global_coordinates=global_coordinates,
+            # The paired query always recomputes source projections.
             source_cache=None,
             target_history_cache=rollout.target_history_cache,
             generator=generator,
         )
+
         reached = query.reached_mask
         if history is None:
             if not bool(reached.all()):
-                raise RuntimeError(
-                    "the first outer state must be reached by every case"
-                )
+                raise RuntimeError("the first outer state must be reached by every case")
             committed_for_cache = rollout.state
         else:
             expanded = reached.reshape(source_state.shape[0], 1, 1, 1, 1)
@@ -691,10 +691,7 @@ class WholeVolumeSelfForcing:
                         raise ValueError(f"{name} does not contain outer index {index}")
                     return values[:, index]
                 raise ValueError(f"{name} must have shape [K] or [B,K]")
-            if (
-                values.ndim != reference.ndim + 1
-                or values.shape[0] != reference.shape[0]
-            ):
+            if values.ndim != reference.ndim + 1 or values.shape[0] != reference.shape[0]:
                 raise ValueError(f"{name} tensor must have shape [B,K,C,D,H,W]")
             if values.shape[1] <= index:
                 raise ValueError(f"{name} does not contain outer index {index}")
@@ -714,7 +711,6 @@ class WholeVolumeSelfForcing:
         controller: Optional["AdaptiveStopController"] = None,
         global_step: int = 0,
         rollout_noises: Optional[Tensor | Sequence[Tensor]] = None,
-        paired_noises: Optional[Tensor | Sequence[Tensor]] = None,
         paired_flow_times: Optional[Tensor | Sequence[Tensor | float]] = None,
         valid_mask: Optional[Tensor] = None,
         global_coordinates: Optional[Tensor] = None,
@@ -729,17 +725,14 @@ class WholeVolumeSelfForcing:
         cases commit no new value and carry their last detached state.  Thus no target
         state is ever inserted as history.
         """
+
         _require_volume(source_state, "source_state")
         _require_volume(target_state, "target_state")
-        if (
-            source_state.shape != target_state.shape
-            or source_state.device != target_state.device
-        ):
-            raise ValueError(
-                "source_state and target_state must match in shape and device"
-            )
+        if source_state.shape != target_state.shape or source_state.device != target_state.device:
+            raise ValueError("source_state and target_state must match in shape and device")
         if controller is not None and controller.config.k_max != self.k_max:
             raise ValueError("controller k_max must match WholeVolumeSelfForcing k_max")
+
         batch_size = source_state.shape[0]
         policy_state = (
             None
@@ -769,6 +762,7 @@ class WholeVolumeSelfForcing:
         query_times: list[Tensor] = []
         completed_steps: list[SelfForcingStep] = []
         evaluations = 0
+
         for outer_index in range(self.k_max):
             refinement_step = outer_index + 1
             if not _any_active_across_ranks(active):
@@ -776,9 +770,6 @@ class WholeVolumeSelfForcing:
             history = detached_history(committed_states, reference=source_state)
             rollout_noise = self._outer_value(
                 rollout_noises, outer_index, source_state, "rollout_noises"
-            )
-            paired_noise = self._outer_value(
-                paired_noises, outer_index, source_state, "paired_noises"
             )
             paired_time = self._outer_value(
                 paired_flow_times, outer_index, source_state, "paired_flow_times"
@@ -788,10 +779,7 @@ class WholeVolumeSelfForcing:
                 target_state,
                 refinement_step=refinement_step,
                 history_states=history,
-                rollout_noise=rollout_noise
-                if isinstance(rollout_noise, Tensor)
-                else None,
-                paired_noise=paired_noise if isinstance(paired_noise, Tensor) else None,
+                rollout_noise=rollout_noise if isinstance(rollout_noise, Tensor) else None,
                 paired_flow_time=paired_time,
                 reached_mask=active,
                 valid_mask=valid_mask,
@@ -809,10 +797,9 @@ class WholeVolumeSelfForcing:
                 ).detach()
             else:
                 if not bool(reached.all()):
-                    raise RuntimeError(
-                        "the first outer state must be reached by every case"
-                    )
+                    raise RuntimeError("the first outer state must be reached by every case")
                 committed = step_result.rollout.state.detach()
+
             score = torch.where(
                 reached,
                 step_result.predicted_benefit,
@@ -832,6 +819,7 @@ class WholeVolumeSelfForcing:
                 active = decision.continue_next
             else:
                 active = reached & (refinement_step < self.k_max)
+
             finalized_step = SelfForcingStep(
                 refinement_step=refinement_step,
                 rollout=step_result.rollout,
@@ -847,6 +835,7 @@ class WholeVolumeSelfForcing:
             query_times.append(step_result.paired_query.flow_time)
             completed_steps.append(finalized_step)
             evaluations += step_result.rollout.num_model_evaluations + 2
+
         if not committed_states:
             raise RuntimeError("trajectory produced no states")
         return SelfForcingTrajectory(
@@ -869,5 +858,4 @@ __all__ = [
     "VolumeVelocityModel",
     "WholeVolumeSelfForcing",
     "detached_history",
-    "sample_synchronized_exit_indices",
 ]

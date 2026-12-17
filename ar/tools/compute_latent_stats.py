@@ -161,7 +161,7 @@ def _resolve_modality_coverage(
         omitted_canonical = sorted(canonical_set.difference(expected_set))
         if omitted_canonical and (not allow_modality_subset):
             raise ValueError(
-                f"A partial --expected-modalities roster is fail-closed by default; omitted canonical modalities for {dataset}: {omitted_canonical}. Pass --allow-modality-subset only for an intentional subset/ablation."
+                f"A partial --expected-modalities roster is fail-closed by default; omitted canonical modalities for {dataset}: {omitted_canonical}. Pass --allow-modality-subset only for an intentional modality subset."
             )
         policy = (
             "explicit_modality_subset_opt_in"
@@ -716,7 +716,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--allow_modality_subset",
         dest="allow_modality_subset",
         action="store_true",
-        help="Explicitly allow --expected-modalities to omit canonical modalities; intended only for a documented subset/ablation.",
+        help="Explicitly allow --expected-modalities to omit canonical modalities; intended only for a documented modality subset.",
     )
     parser.add_argument(
         "--overwrite", action="store_true", help="Replace an existing statistics JSON."

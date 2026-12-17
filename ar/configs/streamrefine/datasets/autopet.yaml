@@ -3,6 +3,7 @@ data:
   pair: ct_to_pet
   supported_pairs:
   - ct_to_pet
+  - pet_to_ct
   train_manifest: result/streamrefine_latents/autopet/pair_manifest_train.jsonl
   val_manifest: result/streamrefine_latents/autopet/pair_manifest_val.jsonl
   test_manifest: ''

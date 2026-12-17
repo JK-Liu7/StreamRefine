@@ -43,7 +43,13 @@ def _load_checkpoint(path: str | Path) -> dict[str, Any]:
         or value.get("checkpoint_version") != "streamrefine_checkpoint_v1"
     ):
         raise ValueError(f"Unsupported StreamRefine checkpoint: {checkpoint_path}")
-    return dict(value)
+    # The fake score and optimizer states in a DMD checkpoint can be much
+    # larger than the refiner. Drop them before constructing the decoder.
+    fields = {
+        "checkpoint_version", "model", "ema", "step", "policy_state",
+        "resolved_config", "compatibility",
+    }
+    return {key: value[key] for key in fields if key in value}
 
 
 def _active_provenance(config: Mapping[str, Any]) -> dict[str, Any]:
@@ -196,7 +202,6 @@ class ModelWindowPredictor:
             RectifiedFlowScheduler(int(config["rollout"]["inner_steps"])),
             inner_steps=int(config["rollout"]["inner_steps"]),
             k_max=int(config["rollout"]["k_max"]),
-            refinement_start="previous_state",
             sync_flow_time_across_ranks=False,
         )
         self.autocast_factory = autocast_factory
@@ -332,6 +337,7 @@ def run_inference(
     config: Mapping[str, Any],
     *,
     checkpoint_path: str | Path,
+    checkpoint: Mapping[str, Any] | None = None,
     split: str = "val",
     max_cases: int | None = None,
     skip_completed: bool = True,
@@ -388,7 +394,8 @@ def run_inference(
         deterministic=bool(config["runtime"].get("deterministic", False)),
     )
     autocast_factory, _ = configure_precision(config["train"]["precision"], device)
-    checkpoint = _load_checkpoint(checkpoint_path)
+    if checkpoint is None:
+        checkpoint = _load_checkpoint(checkpoint_path)
     provenance = _active_provenance(config)
     if config["method"]["mode"] == "anatomy_aware":
         source, target = pair_modalities(config)
@@ -502,9 +509,10 @@ def run_inference(
     writer = InferenceArtifactWriter(
         output_dir, contract_fingerprint=inference_contract_fingerprint
     )
-    checkpoint_identity = checkpoint_weight_identity(
-        checkpoint_path, use_ema=bool(config["inference"].get("use_ema", True))
-    )
+    if export_calibration:
+        checkpoint_identity = checkpoint_weight_identity(
+            checkpoint_path, use_ema=bool(config["inference"].get("use_ema", True))
+        )
     calibration_cache_provenance = {
         key: provenance[key]
         for key in (

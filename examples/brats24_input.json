@@ -1,0 +1,114 @@
+[
+  {
+    "case_id": "gli_001",
+    "split": "train",
+    "modality": "t1n",
+    "image_path": "gli_001/t1n.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_001",
+    "split": "train",
+    "modality": "t1c",
+    "image_path": "gli_001/t1c.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_001",
+    "split": "train",
+    "modality": "t2w",
+    "image_path": "gli_001/t2w.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_001",
+    "split": "train",
+    "modality": "t2f",
+    "image_path": "gli_001/t2f.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_002",
+    "split": "train",
+    "modality": "t1n",
+    "image_path": "gli_002/t1n.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_002",
+    "split": "train",
+    "modality": "t1c",
+    "image_path": "gli_002/t1c.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_002",
+    "split": "train",
+    "modality": "t2w",
+    "image_path": "gli_002/t2w.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_002",
+    "split": "train",
+    "modality": "t2f",
+    "image_path": "gli_002/t2f.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_003",
+    "split": "train",
+    "modality": "t1n",
+    "image_path": "gli_003/t1n.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_003",
+    "split": "train",
+    "modality": "t1c",
+    "image_path": "gli_003/t1c.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_003",
+    "split": "train",
+    "modality": "t2w",
+    "image_path": "gli_003/t2w.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_003",
+    "split": "train",
+    "modality": "t2f",
+    "image_path": "gli_003/t2f.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_004",
+    "split": "val",
+    "modality": "t1n",
+    "image_path": "gli_004/t1n.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_004",
+    "split": "val",
+    "modality": "t1c",
+    "image_path": "gli_004/t1c.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_004",
+    "split": "val",
+    "modality": "t2w",
+    "image_path": "gli_004/t2w.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_004",
+    "split": "val",
+    "modality": "t2f",
+    "image_path": "gli_004/t2f.nii.gz",
+    "cohort": "BraTS24-GLI"
+  }
+]

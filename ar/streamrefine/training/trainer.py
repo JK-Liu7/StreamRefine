@@ -1,8 +1,7 @@
-"""Shared trainer for all StreamRefine modes.
+"""DMD post-training for Fixed-K Refine and StreamRefine.
 
-The implementation keeps the two gradient boundaries explicit: complete rollout
-states are generated without graphs and committed detached, while each reached outer
-state receives one independent analytic Rectified-Flow query with editor gradients.
+Each state receives a paired rectified-flow query. After warmup, DMD also
+differentiates its generated Euler endpoint. Histories stay detached.
 """
 
 from __future__ import annotations
@@ -24,13 +23,12 @@ from streamrefine.training.translation import (
     translation_metric_identity,
 )
 from . import auto_calibration as automatic
+from .losses import per_case_masked as _per_case_masked
 from .checkpoint import (
     atomic_torch_save,
     build_compatibility_contract,
     capture_rng_state,
-    checkpoint_weight_identity,
     checkpoint_payload,
-    initialize_model_checkpoint,
     resolve_checkpoint_action,
     restore_rng_state,
     restore_training_checkpoint,
@@ -52,6 +50,9 @@ class BatchObjective:
     latent_l1: Any
     stop: Any
     logs: dict[str, float]
+    dmd: Any
+    fake_states: Any | None = None
+    fake_weights: Any | None = None
 
 
 class ExponentialMovingAverage:
@@ -244,20 +245,6 @@ def _move_batch(batch: Mapping[str, Any], device: Any) -> dict[str, Any]:
     }
 
 
-def _per_case_masked(error: Any, valid_mask: Any):
-    import torch
-
-    mask = valid_mask.to(device=error.device, dtype=error.dtype)
-    while mask.ndim < error.ndim:
-        mask = mask.unsqueeze(1)
-    mask = torch.broadcast_to(mask, error.shape)
-    numerator = (error * mask).flatten(1).sum(dim=1)
-    denominator = mask.flatten(1).sum(dim=1)
-    if bool((denominator <= 0).any()):
-        raise ValueError("Every training case must contain valid latent voxels")
-    return numerator / denominator
-
-
 def _distributed_weighted_ratio(numerator: Any, denominator: Any):
     import torch
 
@@ -274,19 +261,14 @@ def _distributed_weighted_ratio(numerator: Any, denominator: Any):
 
 
 def _weighted_state_mean(
-    values: list[Any], weights: list[Any], *, ht_population_size: int | None = None
+    values: list[Any], weights: list[Any], *, ht_population_size: int
 ):
     import torch
 
     numerator = torch.stack(
         [(value * weight).sum() for value, weight in zip(values, weights)]
     ).sum()
-    denominator = (
-        numerator.new_tensor(float(ht_population_size))
-        if ht_population_size is not None
-        else torch.stack([weight.sum() for weight in weights]).sum()
-    )
-    return _distributed_weighted_ratio(numerator, denominator)
+    return _distributed_weighted_ratio(numerator, ht_population_size)
 
 
 def _broadcast_model_parameters(model: Any, world_size: int) -> None:
@@ -333,7 +315,6 @@ def _controller(config: Mapping[str, Any]):
         ControllerConfig(
             mode=method["mode"],
             k_max=int(config["rollout"]["k_max"]),
-            fixed_steps=int(config["rollout"]["k_max"]),
             sentinel_probability=float(method["sentinel_probability"]),
             stop_threshold=float(method["stop_threshold"]),
             policy_warmup_steps=automatic.adaptive_start_step(config)
@@ -350,6 +331,7 @@ def compute_batch_objective(
     batch: Mapping[str, Any],
     config: Mapping[str, Any],
     global_step: int,
+    dmd: Any,
     calibration: Any = None,
     controller: Any = None,
     trajectory_randomness: Mapping[str, Any] | None = None,
@@ -372,12 +354,14 @@ def compute_batch_objective(
     valid = batch["valid_mask_latent_soft"].float()
     coordinates = batch["global_coords_dhw"].float()
     active_controller = controller or _controller(config)
+    distilling = global_step >= dmd.warmup
+    auxiliary_scale = float(config["dmd"]["lambda_aux"]) if distilling else 1.0
     adapter = WholeVolumeSelfForcing(
         model,
         RectifiedFlowScheduler(int(config["rollout"]["inner_steps"])),
         inner_steps=int(config["rollout"]["inner_steps"]),
         k_max=int(config["rollout"]["k_max"]),
-        refinement_start=config["rollout"].get("refinement_start", "previous_state"),
+        dmd_backprop_steps=int(config["dmd"]["backprop_steps"]) if distilling else 0,
         sync_flow_time_across_ranks=bool(
             config["rollout"].get("sync_flow_time_across_ranks", True)
         ),
@@ -390,9 +374,6 @@ def compute_batch_objective(
         rollout_noises=None
         if trajectory_randomness is None
         else trajectory_randomness.get("rollout_noises"),
-        paired_noises=None
-        if trajectory_randomness is None
-        else trajectory_randomness.get("paired_noises"),
         paired_flow_times=None
         if trajectory_randomness is None
         else trajectory_randomness.get("paired_flow_times"),
@@ -401,12 +382,11 @@ def compute_batch_objective(
     )
     final_policy = trajectory.final_policy_state
     if final_policy is None:
-        raise RuntimeError(
-            "Shared trainer requires an explicit controller in every mode"
-        )
+        raise RuntimeError("Refiner training requires a stopping controller")
     mode = str(config["method"]["mode"])
     epsilon = float(config["method"]["sentinel_probability"])
     flow_values, latent_values, editor_weights = ([], [], [])
+    dmd_values = []
     raw_flow_values, raw_latent_values = ([], [])
     for state_index, step in enumerate(trajectory.steps):
         query = step.paired_query
@@ -428,15 +408,17 @@ def compute_batch_objective(
         flow_values.append(flow_case)
         latent_values.append(latent_case)
         editor_weights.append(weights)
+        if distilling:
+            generated = step.rollout.dmd_state
+            if generated is None:
+                raise RuntimeError("DMD requires the generated Euler endpoint")
+            dmd_values.append(dmd.generator_loss(
+                generated, dmd.corrupt(generated), source, valid, coordinates, step.refinement_step,
+            ))
         if bool(step.reached_mask.any()):
             raw_flow_values.append(flow_case[step.reached_mask].mean())
             raw_latent_values.append(latent_case[step.reached_mask].mean())
-    corrected_editor = mode in {"anatomy_aware"}
-    editor_population = (
-        int(source.shape[0]) * int(config["rollout"]["k_max"])
-        if corrected_editor
-        else None
-    )
+    editor_population = int(source.shape[0]) * int(config["rollout"]["k_max"])
     flow_loss = _weighted_state_mean(
         flow_values, editor_weights, ht_population_size=editor_population
     )
@@ -444,7 +426,14 @@ def compute_batch_objective(
         latent_values, editor_weights, ht_population_size=editor_population
     )
     losses = config["losses"]
-    mean, std = (batch["latent_stats_mean"].float(), batch["latent_stats_std"].float())
+    dmd_loss = (
+        _weighted_state_mean(dmd_values, editor_weights, ht_population_size=editor_population)
+        if distilling else source.new_zeros(())
+    )
+    ref_loss = (
+        float(losses["flow_weight"]) * flow_loss
+        + float(losses["latent_l1_weight"]) * latent_loss
+    )
     translation_metric = canonical_translation_metric(
         config["benefit"].get("translation_metric", "latent_mae")
     )
@@ -452,6 +441,7 @@ def compute_batch_objective(
         translation_losses = latent_state_mae(trajectory.states, target, valid)
         anatomy_losses = None
         if mode == "anatomy_aware":
+            mean, std = batch["latent_stats_mean"].float(), batch["latent_stats_std"].float()
             predicted_raw_states = _inverse_batch(trajectory.states.float(), mean, std)
             pir_reference = build_minimal_pir_reference(
                 batch["source_latent_raw"].float(),
@@ -482,7 +472,7 @@ def compute_batch_objective(
             observed_mask=trajectory.reached_mask,
         )
     predicted = trajectory.predicted_benefits
-    if mode in {"anatomy_aware"}:
+    if distilling and mode == "anatomy_aware":
         trajectory_weight = compute_suffix_stop_weights(
             mode,
             first_stop_step=final_policy.first_stop_step,
@@ -492,32 +482,30 @@ def compute_batch_objective(
             dtype=predicted.dtype,
         )
         stop_weight = trajectory.reached_mask.to(predicted) * trajectory_weight[:, None]
+        # Appendix B.4, Eq. 17: the terminal state is never a stopping decision.
+        if stop_weight.shape[1] == int(config["rollout"]["k_max"]):
+            stop_weight[:, -1] = 0
     else:
-        stop_weight = trajectory.reached_mask.to(predicted)
-    sentinel_mode = mode in {"anatomy_aware"}
+        stop_weight = torch.zeros_like(predicted)
+        predicted = predicted.detach()
     stop_numerator = smooth_l1_benefit_loss(
         predicted, benefit_target, weight=stop_weight, reduction="sum"
     )
-    stop_denominator = (
-        int(source.shape[0]) * int(config["rollout"]["k_max"])
-        if sentinel_mode
-        else stop_weight.sum()
-    )
+    stop_denominator = int(source.shape[0]) * (int(config["rollout"]["k_max"]) - 1)
     stop_loss = _distributed_weighted_ratio(stop_numerator, stop_denominator)
     stop_loss_raw = smooth_l1_benefit_loss(
         predicted, benefit_target, weight=trajectory.reached_mask.to(predicted)
     )
-    total = (
-        float(losses["flow_weight"]) * flow_loss
-        + float(losses["latent_l1_weight"]) * latent_loss
-        + float(losses["stop_weight"]) * stop_loss
-    )
+    total = dmd_loss + auxiliary_scale * (ref_loss + float(losses["stop_weight"]) * stop_loss)
     reached_count = float(trajectory.reached_mask.sum().item())
     logs = {
         "translation_loss_mean": float(translation_losses.mean().item()),
         "translation_is_latent_mae": float(translation_metric == "latent_mae"),
         "vidtok_decoded_crops": 0.0,
         "loss_total": float(total.detach().item()),
+        "dmd_active": float(distilling),
+        "loss_dmd": float(dmd_loss.detach().item()),
+        "loss_ref": float(ref_loss.detach().item()),
         "loss_flow_weighted": float(flow_loss.detach().item()),
         "loss_flow_raw": float(torch.stack(raw_flow_values).mean().detach().item()),
         "loss_latent_weighted": float(latent_loss.detach().item()),
@@ -618,7 +606,32 @@ def compute_batch_objective(
             for index in range(trajectory.reached_mask.shape[1])
         }
     )
-    return BatchObjective(total, flow_loss, latent_loss, stop_loss, logs)
+    return BatchObjective(
+        total, flow_loss, latent_loss, stop_loss, logs,
+        dmd=dmd_loss,
+        fake_states=trajectory.states.detach() if distilling else None,
+        fake_weights=torch.stack(editor_weights, dim=1).detach() if distilling else None,
+    )
+
+
+def _backward_fake_score(
+    dmd: Any, objective: BatchObjective, batch: Mapping[str, Any], *,
+    k_max: int, accumulation: int, autocast_factory: Any,
+) -> float:
+    """Release each score graph before the next volume. No generator graph is retained."""
+    states, weights = objective.fake_states, objective.fake_weights
+    source = batch["source_latent_model"].float()
+    valid = batch["valid_mask_latent_soft"].float()
+    coordinates = batch["global_coords_dhw"].float()
+    total = source.new_zeros(())
+    for index in range(states.shape[1]):
+        with autocast_factory():
+            per_case = dmd.fake_loss(states[:, index], source, valid, coordinates, index + 1)
+            # Each rank has the same local batch size (DistributedSampler + drop_last).
+            loss = (per_case * weights[:, index]).mean() / k_max
+        (loss / accumulation).backward()
+        total += loss.detach()
+    return float(total.item())
 
 
 def _run_output_dir(config: Mapping[str, Any]) -> Path:
@@ -634,20 +647,14 @@ def _run_output_dir(config: Mapping[str, Any]) -> Path:
     )
 
 
-def _build_provenance(config: Mapping[str, Any]) -> dict[str, Any]:
+def latent_provenance(config: Mapping[str, Any], *, include_validation: bool) -> dict[str, Any]:
     from streamrefine.data.latent_pair_dataset import load_latent_stats
-    from streamrefine.data.anatomy_mask import anatomy_mask_contract_fingerprint
-    from streamrefine.training.anatomy import anatomy_metric_contract_fingerprint
 
     stats_path = Path(config["latent"]["stats_path"])
     stats = load_latent_stats(stats_path)
-    return {
-        **translation_metric_identity(
-            config["benefit"].get("translation_metric", "latent_mae")
-        ),
+    result = {
         "latent_statistics_sha256": _sha256_file(stats_path),
         "train_manifest_sha256": _sha256_file(config["data"]["train_manifest"]),
-        "val_manifest_sha256": _sha256_file(config["data"]["val_manifest"]),
         "preprocessing_config_sha256": _sha256_file(
             config["data"]["preprocessing_config"]
         ),
@@ -655,9 +662,22 @@ def _build_provenance(config: Mapping[str, Any]) -> dict[str, Any]:
         "tokenizer_config_sha256": stats["tokenizer_config_sha256"],
         "generation_contract_sha256": stats["generation_contract_sha256"],
         "cache_schema": config["latent"]["cache_schema"],
+    }
+    if include_validation:
+        result["val_manifest_sha256"] = _sha256_file(config["data"]["val_manifest"])
+    return result
+
+
+def _build_provenance(config: Mapping[str, Any]) -> dict[str, Any]:
+    from streamrefine.data.anatomy_mask import anatomy_mask_contract_fingerprint
+    from streamrefine.training.anatomy import anatomy_metric_contract_fingerprint
+
+    return {
+        **translation_metric_identity(config["benefit"].get("translation_metric", "latent_mae")),
+        **latent_provenance(config, include_validation=True),
         "anatomy_metric": str(config["benefit"]["anatomy_metric"]),
         "anatomy_contract_fingerprint": anatomy_metric_contract_fingerprint(
-            config["benefit"]["anatomy_metric"]
+            config["benefit"]["anatomy_metric"],
         ),
         "anatomy_mask_policy": str(config["data"]["anatomy_mask_policy"]),
         "anatomy_mask_contract_fingerprint": anatomy_mask_contract_fingerprint(
@@ -666,9 +686,7 @@ def _build_provenance(config: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _load_calibration(
-    config: Mapping[str, Any], provenance: Mapping[str, Any], init_checkpoint: Any
-):
+def _load_calibration(config: Mapping[str, Any], provenance: Mapping[str, Any]):
     if automatic.enabled(config):
         return (None, None)
     from streamrefine.data.anatomy_mask import (
@@ -698,26 +716,16 @@ def _load_calibration(
     artifact_identity = (
         "" if calibration is None else calibration.fixed_horizon_checkpoint_identity
     )
-    initialization_identity = ""
-    if init_checkpoint is not None:
-        initialization_identity = checkpoint_weight_identity(
-            init_checkpoint, use_ema=bool(config["train"].get("init_use_ema", True))
-        )
-    identity_candidates = [
-        value
-        for value in (configured_identity, initialization_identity, artifact_identity)
-        if value
-    ]
-    if len(set(identity_candidates)) > 1:
+    if configured_identity and artifact_identity and configured_identity != artifact_identity:
         raise ValueError(
-            "Configured, initialization-checkpoint, and calibration-artifact fixed-horizon identities do not agree"
+            "Configured and calibration-artifact fixed-horizon identities do not agree"
         )
-    fixed_identity = identity_candidates[0] if identity_candidates else ""
+    fixed_identity = configured_identity or artifact_identity
     if mode == "anatomy_aware" and calibration is None:
         raise ValueError("anatomy_aware mode requires benefit_calibration.json")
     if mode == "anatomy_aware" and (not fixed_identity):
         raise ValueError(
-            "anatomy_aware requires a fixed-horizon checkpoint identity in its calibration artifact, config, or explicit --init-checkpoint"
+            "StreamRefine requires a fixed-horizon checkpoint identity in its calibration artifact or config"
         )
     if calibration is not None and (not configured_trajectory_contract):
         raise ValueError(
@@ -767,13 +775,7 @@ def _load_calibration(
     )
     if calibration is not None:
         calibration.assert_compatible(expectation)
-    should_persist_identity = (
-        mode == "anatomy_aware" or calibration is not None or bool(configured_identity)
-    )
-    return (
-        calibration,
-        fixed_identity if fixed_identity and should_persist_identity else None,
-    )
+    return calibration, fixed_identity or None
 
 
 def _distributed_context(
@@ -797,11 +799,22 @@ def _distributed_context(
     return (world_size, rank, local_rank, device)
 
 
+def cosine_lr_factor(train: Mapping[str, Any]):
+    max_steps, warmup = int(train["max_steps"]), int(train["warmup_steps"])
+
+    def lr_factor(step: int) -> float:
+        if step < warmup:
+            return float(step + 1) / max(1, warmup)
+        progress = (step - warmup) / max(1, max_steps - warmup)
+        return 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress)))
+
+    return lr_factor
+
+
 def run_training(
     config: Mapping[str, Any],
     *,
     explicit_resume: str | Path | None,
-    init_checkpoint: str | Path | None,
 ) -> None:
     import sys
     import torch
@@ -809,6 +822,7 @@ def run_training(
     from tqdm.auto import tqdm
     from streamrefine.data.augmentation import build_training_dataset
     from streamrefine.data.full_volume_dataset import build_full_volume_dataset
+    from streamrefine.training.dmd import DMDPostTraining, initialize_from_teacher
     from streamrefine.training.validation import run_full_volume_validation
 
     def write_console(message: str) -> None:
@@ -837,9 +851,15 @@ def run_training(
             flush=True,
         )
     provenance = _build_provenance(config)
-    calibration, fixed_horizon_identity = _load_calibration(
-        config, provenance, init_checkpoint
-    )
+    teacher_path = Path(config["dmd"]["teacher_checkpoint"]).expanduser()
+    provenance["dmd_teacher_sha256"] = _sha256_file(teacher_path)
+    if rank == 0:
+        print(
+            f"[StreamRefine][DMD] teacher={teacher_path} "
+            f"paired_warmup={config['method']['policy_warmup_steps']} "
+            f"backprop_steps={config['dmd']['backprop_steps']}", flush=True,
+        )
+    calibration, fixed_horizon_identity = _load_calibration(config, provenance)
     if fixed_horizon_identity is not None:
         config["benefit"]["fixed_horizon_checkpoint_identity"] = fixed_horizon_identity
     if calibration is not None:
@@ -927,7 +947,11 @@ def run_training(
             "[StreamRefine][setup] Building editor, EMA and frozen VidTok decoder...",
             flush=True,
         )
-    model = build_model(config).to(device)
+    model = build_model(config)
+    initialize_from_teacher(model, config, provenance=provenance)
+    if config["method"]["mode"] == "fixed_k":
+        model.benefit_head.requires_grad_(False)
+    model = model.to(device)
     _broadcast_model_parameters(model, world_size)
     optimizer = torch.optim.AdamW(
         model.parameters(),
@@ -935,18 +959,10 @@ def run_training(
         weight_decay=float(config["train"]["weight_decay"]),
         betas=(0.9, 0.95),
     )
-    max_steps, warmup = (
-        int(config["train"]["max_steps"]),
-        int(config["train"]["warmup_steps"]),
-    )
-
-    def lr_factor(step: int) -> float:
-        if step < warmup:
-            return float(step + 1) / max(1, warmup)
-        progress = (step - warmup) / max(1, max_steps - warmup)
-        return 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress)))
-
+    max_steps = int(config["train"]["max_steps"])
+    lr_factor = cosine_lr_factor(config["train"])
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_factor)
+    dmd = DMDPostTraining(model, config, lr_factor)
     ema = (
         ExponentialMovingAverage(_unwrap(model), float(config["train"]["ema_decay"]))
         if bool(config["train"].get("ema", True))
@@ -957,7 +973,6 @@ def run_training(
         output_dir=output_dir,
         expected_compatibility=compatibility,
         explicit_resume=explicit_resume,
-        init_checkpoint=init_checkpoint,
         auto_resume=bool(config["train"].get("auto_resume", True)),
     )
     if rank == 0:
@@ -984,6 +999,7 @@ def run_training(
             int(restored["epoch"]),
             restored["best_validation"],
         )
+        dmd.load_state_dict(restored.get("dmd"), global_step)
         restored_metric = restored.get("best_validation_metric")
         best_validation_metric = (
             None if restored_metric is None else str(restored_metric)
@@ -1032,17 +1048,6 @@ def run_training(
             raise ValueError(
                 "StreamRefine checkpoints must be saved at optimizer boundaries"
             )
-    elif action.kind == "initialize":
-        initialize_model_checkpoint(
-            action.path,
-            model=_unwrap(model),
-            expected_compatibility=compatibility,
-            use_ema=bool(config["train"].get("init_use_ema", True)),
-        )
-        if ema is not None:
-            ema = ExponentialMovingAverage(
-                _unwrap(model), float(config["train"]["ema_decay"])
-            )
     if auto_calibrate and action.kind == "resume":
         calibration = automatic.restore_state(
             config,
@@ -1056,6 +1061,8 @@ def run_training(
                 rank=rank,
                 world_size=world_size,
             )
+    if action.kind == "resume":
+        del restored
     controller = _controller(config)
     selection_metric = str(
         config["validation"].get("selection_metric", "adaptive_utility")
@@ -1182,6 +1189,10 @@ def run_training(
             "metric_scope": "rank_mean_of_microbatch_means_since_previous_log",
             "data_wait_scope": "rank0_exposed_dataloader_wait_including_iterator_startup",
             "gpu_memory_scope": "rank0_allocator_process_lifetime_peaks",
+            "dmd": {
+                **config["dmd"], "teacher_sha256": provenance["dmd_teacher_sha256"],
+                "fake_updates": dmd.updates,
+            },
         }
         for sink in (logger, diagnostics_logger):
             sink.log("train_start", **start_fields)
@@ -1231,6 +1242,7 @@ def run_training(
                 best_validation_metrics=best_validation_metrics,
                 best_selection_contract=best_selection_contract,
             )
+            payload["dmd"] = dmd.state_dict()
             payload["rng_state_by_rank"] = rank_rng
             atomic_torch_save(payload, output_dir / name)
             assert logger is not None
@@ -1386,7 +1398,8 @@ def run_training(
                                 decoder=decoder,
                                 batch=batch,
                                 config=config,
-                                global_step=0,
+                                global_step=global_step,
+                                dmd=dmd,
                                 calibration=calibration,
                                 controller=fixed_controller,
                             )
@@ -1506,18 +1519,38 @@ def run_training(
                         global_step=global_step,
                         calibration=calibration,
                         controller=controller,
+                        dmd=dmd,
                     )
                 (objective.total / accumulation).backward()
+                updating_fake = objective.fake_states is not None
+                if updating_fake:
+                    objective.logs["loss_fake_score"] = _backward_fake_score(
+                        dmd, objective, batch, k_max=int(config["rollout"]["k_max"]),
+                        accumulation=accumulation, autocast_factory=autocast_factory,
+                    )
                 running.update(objective.logs)
                 if not sync_now:
                     continue
                 _synchronize_gradients(model, world_size)
                 gradient_norm = torch.nn.utils.clip_grad_norm_(
-                    model.parameters(), float(config["train"]["gradient_clip_norm"])
+                    model.parameters(), float(config["train"]["gradient_clip_norm"]),
+                    error_if_nonfinite=True,
                 )
+                if updating_fake:
+                    _synchronize_gradients(dmd.fake_score, world_size)
+                    fake_norm = torch.nn.utils.clip_grad_norm_(
+                        dmd.fake_score.parameters(), float(config["train"]["gradient_clip_norm"]),
+                        error_if_nonfinite=True,
+                    )
+                    running.update({
+                        "fake_gradient_norm": float(fake_norm.item()),
+                        "fake_learning_rate_used": dmd.optimizer.param_groups[0]["lr"],
+                    })
                 learning_rate_used = float(optimizer.param_groups[0]["lr"])
                 optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
+                if updating_fake:
+                    dmd.step()
                 micro_since_update = 0
                 scheduler.step()
                 global_step += 1
@@ -1536,6 +1569,8 @@ def run_training(
                             ("flow", "loss_flow_weighted"),
                             ("latent", "loss_latent_weighted"),
                             ("stop", "loss_stop"),
+                            ("dmd", "loss_dmd"),
+                            ("fake", "loss_fake_score"),
                             ("reach", "mean_reached_states"),
                         )
                         if key in objective.logs
@@ -1641,7 +1676,7 @@ def run_training(
                             f"[StreamRefine][validation_start] step={global_step} weights={validation_weight_source} full-trajectory + adaptive policy..."
                         )
                     validation_metrics = validate()
-                    selection_ready = (
+                    selection_ready = dmd.updates > 0 and (
                         not auto_calibrate
                         or automatic.phase(config, global_step, calibration)
                         == "adaptive"

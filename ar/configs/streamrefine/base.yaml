@@ -67,7 +67,6 @@ train:
   gradient_clip_norm: 2.0
   ema: true
   ema_decay: 0.9995
-  init_use_ema: true
   auto_resume: true
   checkpoint_every: 4000
   validate_every: 4000

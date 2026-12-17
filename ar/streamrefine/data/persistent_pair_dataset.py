@@ -167,6 +167,51 @@ def _read_json_rows(path: Path) -> list[dict[str, Any]]:
     return [dict(row) for row in value]
 
 
+def _pair_rows(
+    manifest: Path, *, dataset: str, split: str, source: str, target: str,
+) -> list[dict[str, Any]]:
+    """Prefer the explicitly selected cohort. Old manifests only list MR→CT and CT→PET."""
+    allow_reverse = (dataset, source, target) in {
+        ("synthrad", "ct", "mr"), ("autopet", "pet", "ct"),
+    }
+    direct, reverse = [], []
+    for row in _read_json_rows(manifest):
+        row_dataset = str(row.get("dataset") or row.get("dataset_key") or "").strip().lower()
+        if row_dataset and row_dataset != dataset:
+            continue
+        if str(row.get("split", "")).strip().lower() != split:
+            continue
+        direction = (
+            str(row.get("source_modality", "")).strip().lower(),
+            str(row.get("target_modality", "")).strip().lower(),
+        )
+        if direction == (source, target):
+            direct.append(row)
+        elif allow_reverse and direction == (target, source):
+            reverse.append(row)
+
+    # Select the direction before filtering on success. An explicit reverse
+    # roster, even if partial or failed, must never be silently supplemented.
+    if direct:
+        return direct
+    for row in reverse:
+        # Move every role-specific field together, including cache aliases
+        # and SHA-256 guards. Shared snapshots remain keyed by modality.
+        flipped = {}
+        for key, value in row.items():
+            if key.startswith("source_"):
+                key = "target_" + key[len("source_"):]
+            elif key.startswith("target_"):
+                key = "source_" + key[len("target_"):]
+            flipped[key] = value
+        case = row.get("group_id") or row.get("case_id") or "case"
+        flipped["pair_id"] = f"{case}:{source}->{target}"
+        if "pair" in flipped:
+            flipped["pair"] = f"{source}_to_{target}"
+        direct.append(flipped)
+    return direct
+
+
 def load_explicit_pair_records(
     manifest: str | Path,
     *,
@@ -187,20 +232,12 @@ def load_explicit_pair_records(
     source_expected, target_expected = pair.lower().split("_to_", 1)
     selected: list[dict[str, Any]] = []
     portable_image_paths: set[str] = set()
-    for row in _read_json_rows(manifest_path):
+    for row in _pair_rows(
+        manifest_path, dataset=dataset.lower(), split=split.lower(),
+        source=source_expected, target=target_expected,
+    ):
         status = str(row.get("status", "success")).strip().lower()
         if status not in {"ready", "success", "ok", "complete", "completed", "cached"}:
-            continue
-        row_dataset = (
-            str(row.get("dataset") or row.get("dataset_key") or "").strip().lower()
-        )
-        if row_dataset and row_dataset != dataset.lower():
-            continue
-        if str(row.get("split", "")).strip().lower() != split.lower():
-            continue
-        source_modality = str(row.get("source_modality", "")).strip().lower()
-        target_modality = str(row.get("target_modality", "")).strip().lower()
-        if (source_modality, target_modality) != (source_expected, target_expected):
             continue
         source_value = row.get("source_cache_path", row.get("source_cache"))
         target_value = row.get("target_cache_path", row.get("target_cache"))

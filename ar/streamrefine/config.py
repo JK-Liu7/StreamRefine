@@ -15,12 +15,17 @@ from streamrefine.paths import resolve_config_path, resolve_runtime_paths
 
 CONFIG_CONTRACT_VERSION = "streamrefine_release_v1"
 ANATOMY_METRICS = frozenset({"pir"})
-METHOD_MODES = frozenset({"anatomy_aware"})
+# Public preset names map to the method IDs stored in training checkpoints.
+VARIANT_MODES = {"fixed_k": "fixed_k", "streamrefine": "anatomy_aware"}
+METHOD_MODES = frozenset(VARIANT_MODES.values())
 DATASET_PAIRS: dict[str, tuple[str, ...]] = {
     "brats24": ("t2w_to_t2f", "t1c_to_t1n", "t2f_to_t2w", "t1n_to_t2w", "t1n_to_t1c"),
-    "synthrad": ("mr_to_ct", "cbct_to_ct"),
-    "autopet": ("ct_to_pet",),
+    "synthrad": ("mr_to_ct", "cbct_to_ct", "ct_to_mr"),
+    "autopet": ("ct_to_pet", "pet_to_ct"),
 }
+
+
+TASKS = {pair: dataset for dataset, pairs in DATASET_PAIRS.items() for pair in pairs}
 
 
 class ConfigError(ValueError):
@@ -103,7 +108,7 @@ def builtin_defaults():
         },
         "method": {
             "mode": "anatomy_aware",
-            "sentinel_probability": 0.2,
+            "sentinel_probability": 0.15,
             "stop_threshold": 0.0,
             "policy_warmup_steps": 10000,
         },
@@ -137,7 +142,6 @@ def builtin_defaults():
             "gradient_clip_norm": 2.0,
             "ema": True,
             "ema_decay": 0.9995,
-            "init_use_ema": True,
             "auto_resume": True,
             "checkpoint_every": 4000,
             "validate_every": 4000,
@@ -208,17 +212,22 @@ def load_config_file(path: str | Path | None) -> dict[str, Any]:
     if not config_path.is_file():
         raise FileNotFoundError(f"Configuration file does not exist: {config_path}")
     text = config_path.read_text(encoding="utf-8")
-    try:
-        import yaml
-    except ImportError:
-        try:
-            value = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(
-                f"PyYAML is unavailable and {config_path} is not JSON-compatible YAML"
-            ) from exc
+    # json.dumps emits exponents like 1e-05. PyYAML reads these as strings,
+    # breaking a round trip through a saved resolved_config.json.
+    if config_path.suffix.lower() == ".json":
+        value = json.loads(text)
     else:
-        value = yaml.safe_load(text)
+        try:
+            import yaml  # type: ignore
+        except ImportError:
+            try:
+                value = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"PyYAML is unavailable and {config_path} is not JSON-compatible YAML"
+                ) from exc
+        else:
+            value = yaml.safe_load(text)
     if value is None:
         return {}
     if not isinstance(value, Mapping):
@@ -276,6 +285,31 @@ def _triplet(value: Any, name: str, *, positive: bool = True) -> tuple[int, int,
     if positive and any((v <= 0 for v in result)):
         raise ConfigError(f"{name} values must be positive, got {result}")
     return result
+
+
+def _validate_dmd(config: Mapping[str, Any], *, require_runtime_paths: bool) -> None:
+    dmd = config["dmd"]
+    if (
+        not isinstance(dmd, Mapping)
+        or not isinstance(dmd.get("teacher_checkpoint"), str)
+        or (require_runtime_paths and not dmd["teacher_checkpoint"].strip())
+    ):
+        raise ConfigError("DMD requires --teacher-checkpoint with pretrained non-AR weights")
+    steps = dmd.get("backprop_steps")
+    if type(steps) is not int or not 1 <= steps <= int(config["rollout"]["inner_steps"]):
+        raise ConfigError("dmd.backprop_steps must be an integer in [1, rollout.inner_steps]")
+    if config["rollout"].get("refinement_start") != "previous_state":
+        raise ConfigError("DMD requires rollout.refinement_start=previous_state")
+    for key in ("time_min", "time_max", "normalizer_floor", "fake_learning_rate", "lambda_aux"):
+        value = dmd.get(key)
+        if type(value) not in (float, int) or not math.isfinite(value) or value < 0 or (
+            value == 0 and key != "lambda_aux"
+        ):
+            raise ConfigError(f"Invalid dmd.{key} value: {value!r}")
+    if not 0 < dmd["time_min"] < dmd["time_max"] < 1:
+        raise ConfigError("DMD requires 0 < time_min < time_max < 1")
+    if int(config["method"]["policy_warmup_steps"]) >= int(config["train"]["max_steps"]):
+        raise ConfigError("DMD requires train.max_steps > method.policy_warmup_steps")
 
 
 def validate_config(
@@ -490,8 +524,13 @@ def validate_config(
     k_max = int(config["rollout"].get("k_max", 0))
     if k_max <= 0 or int(config["rollout"].get("inner_steps", 0)) <= 0:
         raise ConfigError("rollout.k_max and rollout.inner_steps must be positive")
-    if config["rollout"].get("refinement_start", "previous_state") != "previous_state":
-        raise ConfigError("rollout.refinement_start must be 'previous_state'")
+    if "teacher" in config and "dmd" in config:
+        raise ConfigError("Teacher pretraining and DMD are separate stages")
+    start = "noise" if "teacher" in config else "previous_state"
+    if config["rollout"].get("refinement_start", "previous_state") != start:
+        raise ConfigError(f"rollout.refinement_start must be {start!r} for this stage")
+    if "dmd" in config:
+        _validate_dmd(config, require_runtime_paths=require_runtime_paths)
     if int(config["model"].get("max_refinement_steps", k_max)) < k_max:
         raise ConfigError("model.max_refinement_steps must cover rollout.k_max")
     if not bool(config["rollout"].get("history_detach", False)):
@@ -517,6 +556,8 @@ def validate_config(
         "over_stop_rate": "min",
         "full_trajectory_utility": "min",
     }
+    if "teacher" in config:
+        metric_directions = {"velocity_mse": "min"}
     if normalized_selection_metric not in metric_directions:
         raise ConfigError(
             f"validation.selection_metric must name a supported scalar deployment metric; expected one of {sorted(metric_directions)}"
@@ -604,8 +645,6 @@ def validate_config(
         raise ConfigError(
             "train.precision must be bf16 or fp32; no silent fallback is allowed"
         )
-    if not isinstance(config["train"].get("init_use_ema", True), bool):
-        raise ConfigError("train.init_use_ema must be boolean")
     for key in (
         "batch_size_per_gpu",
         "grad_accumulation",
@@ -681,29 +720,56 @@ def resolve_config(
     *,
     base_path: str | Path | None = None,
     dataset_path: str | Path | None = None,
-    method_path: str | Path | None = None,
+    variant: str = "streamrefine",
+    post_training_path: str | Path | None = None,
+    inherited: Mapping[str, Any] | None = None,
     overrides: Iterable[str] = (),
     explicit: Mapping[str, Any] | None = None,
     require_runtime_paths: bool = False,
 ) -> dict[str, Any]:
-    """Compose built-ins < base < dataset < method < CLI overrides."""
+    """Compose base, dataset, public preset, diffusion stage and CLI settings."""
+    if variant not in VARIANT_MODES:
+        raise ConfigError(f"Unknown variant {variant!r}. Choose one of {tuple(VARIANT_MODES)}")
+    method_path = Path(__file__).resolve().parents[1] / "configs" / "streamrefine" / "methods" / f"{variant}.yaml"
+    overrides = tuple(overrides)
     config = builtin_defaults()
     for path in (base_path, dataset_path, method_path):
         if path not in (None, ""):
             config = deep_merge(config, load_config_file(resolve_config_path(path)))
+    if post_training_path is not None:
+        path = resolve_config_path(post_training_path)
+        stage = load_config_file(path)
+        shared = stage.pop("defaults_from", None)
+        if shared:
+            stage = deep_merge(load_config_file(path.with_name(shared)), stage)
+        datasets = stage.pop("dataset_overrides", {})
+        dataset = apply_overrides({}, overrides).get("data", {}).get("dataset", config["data"]["dataset"])
+        config = deep_merge(config, deep_merge(stage, datasets.get(dataset, {})))
+    if inherited:
+        config = deep_merge(config, inherited)
     config = apply_overrides(config, overrides)
     for key, value in (explicit or {}).items():
         if value is not None:
             set_dotted(config, key, value)
+    if not isinstance(config.get("method"), Mapping) or config["method"].get("mode") != VARIANT_MODES[variant]:
+        raise ConfigError("method.mode is determined by the selected variant or inference checkpoint")
     config = resolve_runtime_paths(config)
     validate_config(config, require_runtime_paths=require_runtime_paths)
     return config
 
 
 def canonical_config_json(config: Mapping[str, Any]) -> str:
-    return json.dumps(
-        dict(config), sort_keys=True, separators=(",", ":"), ensure_ascii=True
-    )
+    payload = dict(config)
+    # Adding a reverse task to the advertised choices must not invalidate
+    # checkpoints for the original tasks. The selected pair is always bound.
+    data = payload.get("data", {})
+    if isinstance(data, Mapping) and isinstance(data.get("supported_pairs"), list):
+        reverse = {"synthrad": "ct_to_mr", "autopet": "pet_to_ct"}.get(data.get("dataset"))
+        if reverse in data["supported_pairs"] and data.get("pair") != reverse:
+            payload["data"] = {
+                **data, "supported_pairs": [p for p in data["supported_pairs"] if p != reverse]
+            }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
 def config_fingerprint(config: Mapping[str, Any]) -> str:

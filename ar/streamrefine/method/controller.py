@@ -14,14 +14,6 @@ class MethodMode(str, Enum):
     FIXED_K = "fixed_k"
     ANATOMY_AWARE = "anatomy_aware"
 
-    @property
-    def uses_sentinel(self) -> bool:
-        return self in {MethodMode.ANATOMY_AWARE}
-
-    @property
-    def corrects_editor_reach(self) -> bool:
-        return self in {MethodMode.ANATOMY_AWARE}
-
 
 def normalize_method_mode(value: MethodMode | str) -> MethodMode:
     if isinstance(value, MethodMode):
@@ -46,7 +38,6 @@ def _validate_probability(value: float) -> float:
 class ControllerConfig:
     mode: MethodMode | str = MethodMode.FIXED_K
     k_max: int = 4
-    fixed_steps: Optional[int] = None
     sentinel_probability: float = 0.15
     stop_threshold: float = 0.0
     policy_warmup_steps: int = 10000
@@ -56,10 +47,6 @@ class ControllerConfig:
         if isinstance(self.k_max, bool) or int(self.k_max) <= 0:
             raise ValueError("k_max must be a positive integer")
         object.__setattr__(self, "k_max", int(self.k_max))
-        fixed = self.k_max if self.fixed_steps is None else int(self.fixed_steps)
-        if fixed <= 0 or fixed > self.k_max:
-            raise ValueError("fixed_steps must lie in [1, k_max]")
-        object.__setattr__(self, "fixed_steps", fixed)
         probability = _validate_probability(self.sentinel_probability)
         object.__setattr__(self, "sentinel_probability", probability)
         if not math.isfinite(float(self.stop_threshold)):
@@ -179,25 +166,15 @@ class AdaptiveStopController:
             raise ValueError("predicted_benefit and PolicyState must share a device")
         reached = state.active
         warmup = self.is_policy_warmup(global_step)
-        if self.mode is MethodMode.FIXED_K:
-            horizon = int(self.config.fixed_steps)
-            forced_stop = reached & (step >= horizon)
-            learned_stop = torch.zeros_like(reached)
-        elif warmup:
-            forced_stop = reached & (step >= self.config.k_max)
+        forced_stop = reached & (step >= self.config.k_max)
+        if self.mode is MethodMode.FIXED_K or warmup:
             learned_stop = torch.zeros_like(reached)
         else:
-            forced_stop = reached & (step >= self.config.k_max)
             eligible = reached & ~state.sentinel_selected & ~forced_stop
             learned_stop = eligible & (score <= float(self.config.stop_threshold))
         proposed_stop = forced_stop | learned_stop
         new_first_stop = proposed_stop & (state.first_stop_step < 0)
-        sentinel_sampled = (
-            learned_stop
-            & new_first_stop
-            & self.mode.uses_sentinel
-            & ~state.sentinel_drawn
-        )
+        sentinel_sampled = learned_stop & new_first_stop & ~state.sentinel_drawn
         selected_now = torch.zeros_like(reached)
         if bool(sentinel_sampled.any()):
             if sentinel_override is None:
@@ -277,12 +254,12 @@ def compute_editor_reach_weights(
     sentinel = _broadcast_bool(sentinel_selected, reached_bool, "sentinel_selected")
     epsilon = _validate_probability(sentinel_probability)
     inconsistent = reached_bool & after & ~sentinel
-    if selected_mode.uses_sentinel and bool(inconsistent.any()):
+    if selected_mode is MethodMode.ANATOMY_AWARE and bool(inconsistent.any()):
         raise ValueError(
             "a reached post-stop state must belong to a selected sentinel trajectory"
         )
     weights = reached_bool.to(dtype=dtype)
-    if selected_mode.corrects_editor_reach:
+    if selected_mode is MethodMode.ANATOMY_AWARE:
         weights = torch.where(
             reached_bool & after, torch.full_like(weights, 1.0 / epsilon), weights
         )
@@ -317,7 +294,7 @@ def compute_suffix_stop_weights(
         eligible = _broadcast_bool(supervised, first_stop_step, "supervised")
     epsilon = _validate_probability(sentinel_probability)
     weights = eligible.to(dtype=dtype)
-    if selected_mode.uses_sentinel:
+    if selected_mode is MethodMode.ANATOMY_AWARE:
         early = (first_stop_step > 0) & (first_stop_step < int(k_max))
         weights = torch.where(
             early & sentinel & eligible,
@@ -350,7 +327,7 @@ def state_reach_probabilities(
         device=first_stop_step.device,
         dtype=torch.float32,
     )
-    if selected_mode.uses_sentinel:
+    if selected_mode is MethodMode.ANATOMY_AWARE:
         probability = torch.where(
             after, torch.full_like(probability, epsilon), probability
         )

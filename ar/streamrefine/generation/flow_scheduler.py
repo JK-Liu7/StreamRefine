@@ -6,16 +6,19 @@ uses a noise-level parameter that decreases from noise to data.  StreamRefine us
 the approved, equivalent increasing-time convention explicitly:
 
 ``z_t = (1 - t) * z_0 + t * z_1`` and ``v_target = z_1 - z_0``.
-The legacy ``noise`` arguments denote the flow start z_0: Gaussian in the
-original mode, or the detached previous refinement state in previous_state mode.
+The ``noise`` argument holds the flow start z_0. The teacher and the first
+refinement use Gaussian noise. Later refinements reuse the detached prior state.
 
 There are deliberately no video-frame, Wan-token, or model-cache assumptions here.
 """
 
 from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import Callable, Optional
+
 import torch
+
 
 Tensor = torch.Tensor
 VelocityFunction = Callable[[Tensor, Tensor], Tensor]
@@ -25,19 +28,16 @@ def _require_sample(sample: Tensor, name: str) -> None:
     if not isinstance(sample, Tensor):
         raise TypeError(f"{name} must be a torch.Tensor")
     if sample.ndim < 2:
-        raise ValueError(
-            f"{name} must have a batch dimension and at least one feature dimension"
-        )
+        raise ValueError(f"{name} must have a batch dimension and at least one feature dimension")
     if sample.shape[0] <= 0:
         raise ValueError(f"{name} must contain at least one batch item")
     if not sample.is_floating_point():
         raise TypeError(f"{name} must use a floating-point dtype")
 
 
-def _as_batch_time(
-    time: Tensor | float, sample: Tensor, *, name: str = "time"
-) -> Tensor:
+def _as_batch_time(time: Tensor | float, sample: Tensor, *, name: str = "time") -> Tensor:
     """Return a float32 ``[B]`` time tensor on ``sample.device``."""
+
     if isinstance(time, Tensor):
         value = time.to(device=sample.device, dtype=torch.float32)
     else:
@@ -45,18 +45,18 @@ def _as_batch_time(
     if value.ndim == 0 or value.numel() == 1:
         value = value.reshape(1).expand(sample.shape[0])
     elif value.ndim != 1 or value.shape[0] != sample.shape[0]:
-        raise ValueError(
-            f"{name} must be scalar or [B], got shape {tuple(value.shape)}"
-        )
+        raise ValueError(f"{name} must be scalar or [B], got shape {tuple(value.shape)}")
     if not bool(torch.isfinite(value).all()):
         raise ValueError(f"{name} must contain only finite values")
     if bool(((value < 0.0) | (value > 1.0)).any()):
         raise ValueError(f"{name} must lie in [0, 1]")
+    # DDP broadcast requires writable, non-overlapping storage; scalar expansion has
+    # stride zero, so materialize the batch vector here.
     return value.contiguous()
 
 
 def _broadcast_time(time: Tensor, sample: Tensor) -> Tensor:
-    return time.to(dtype=sample.dtype).reshape(time.shape[0], *[1] * (sample.ndim - 1))
+    return time.to(dtype=sample.dtype).reshape(time.shape[0], *([1] * (sample.ndim - 1)))
 
 
 def _distributed_broadcast_(value: Tensor, enabled: bool) -> Tensor:
@@ -99,11 +99,13 @@ class RectifiedFlowScheduler:
     @staticmethod
     def interpolate(noise: Tensor, target: Tensor, flow_time: Tensor | float) -> Tensor:
         """Construct ``z_t=(1-t)z_0+t z_1`` without detaching either endpoint."""
+
         _require_sample(noise, "noise")
         _require_sample(target, "target")
         if noise.shape != target.shape:
             raise ValueError(
-                f"noise and target must have identical shapes, got {tuple(noise.shape)} and {tuple(target.shape)}"
+                f"noise and target must have identical shapes, got {tuple(noise.shape)} "
+                f"and {tuple(target.shape)}"
             )
         if noise.device != target.device:
             raise ValueError("noise and target must be on the same device")
@@ -114,6 +116,7 @@ class RectifiedFlowScheduler:
     @staticmethod
     def velocity_target(noise: Tensor, target: Tensor) -> Tensor:
         """Return the constant rectified-flow target ``z_1-z_0``."""
+
         _require_sample(noise, "noise")
         _require_sample(target, "target")
         if noise.shape != target.shape:
@@ -122,20 +125,18 @@ class RectifiedFlowScheduler:
 
     @staticmethod
     def endpoint_from_velocity(
-        noisy_state: Tensor, predicted_velocity: Tensor, flow_time: Tensor | float
+        noisy_state: Tensor,
+        predicted_velocity: Tensor,
+        flow_time: Tensor | float,
     ) -> Tensor:
         """Estimate ``z_1`` as ``z_t + (1-t) v_theta``."""
+
         _require_sample(noisy_state, "noisy_state")
         _require_sample(predicted_velocity, "predicted_velocity")
         if noisy_state.shape != predicted_velocity.shape:
-            raise ValueError(
-                "noisy_state and predicted_velocity must have identical shapes"
-            )
+            raise ValueError("noisy_state and predicted_velocity must have identical shapes")
         time = _as_batch_time(flow_time, noisy_state)
-        return (
-            noisy_state
-            + (1.0 - _broadcast_time(time, noisy_state)) * predicted_velocity
-        )
+        return noisy_state + (1.0 - _broadcast_time(time, noisy_state)) * predicted_velocity
 
     @staticmethod
     def euler_step(
@@ -145,6 +146,7 @@ class RectifiedFlowScheduler:
         next_flow_time: Tensor | float,
     ) -> Tensor:
         """Advance one explicit Euler step in increasing flow time."""
+
         _require_sample(state, "state")
         _require_sample(predicted_velocity, "predicted_velocity")
         if state.shape != predicted_velocity.shape:
@@ -165,6 +167,7 @@ class RectifiedFlowScheduler:
         sync_across_ranks: bool = False,
     ) -> Tensor:
         """Sample one continuous flow time per batch item, optionally DDP-synchronized."""
+
         if isinstance(batch_size, bool) or int(batch_size) <= 0:
             raise ValueError("batch_size must be a positive integer")
         rank = 0
@@ -193,6 +196,7 @@ class RectifiedFlowScheduler:
         sync_flow_time_across_ranks: bool = False,
     ) -> RectifiedFlowTrainingPair:
         """Create the analytic input and target for one differentiable model query."""
+
         _require_sample(target, "target")
         if noise is None:
             noise = torch.randn(
@@ -222,7 +226,10 @@ class RectifiedFlowScheduler:
         )
 
     def time_grid(
-        self, *, num_steps: Optional[int] = None, device: torch.device | str = "cpu"
+        self,
+        *,
+        num_steps: Optional[int] = None,
+        device: torch.device | str = "cpu",
     ) -> Tensor:
         steps = self.num_inference_steps if num_steps is None else int(num_steps)
         if steps <= 0:
@@ -235,33 +242,53 @@ class RectifiedFlowScheduler:
         initial_noise: Tensor,
         *,
         num_steps: Optional[int] = None,
+        backprop_steps: Optional[int] = None,
     ) -> EulerSampleResult:
-        """Integrate from the supplied flow start at ``t=0`` to ``t=1``."""
+        """Integrate from t=0 to t=1, optionally differentiating only the last N steps.
+
+        None retains the entire solve in grad mode. Never override an enclosing
+        no_grad context, including when validating a DMD training configuration.
+        """
+
         _require_sample(initial_noise, "initial_noise")
         grid = self.time_grid(num_steps=num_steps, device=initial_noise.device)
-        state = initial_noise
+        steps = grid.numel() - 1
+        if backprop_steps is not None and (
+            type(backprop_steps) is not int or not 0 <= backprop_steps <= steps
+        ):
+            raise ValueError("backprop_steps must be an integer in [0, num_steps]")
+        first_grad_step = 0 if backprop_steps is None else steps - backprop_steps
+        grad_enabled = torch.is_grad_enabled()
+        state = initial_noise.detach() if first_grad_step else initial_noise
         states = [state]
         batch_size = state.shape[0]
-        for index in range(grid.numel() - 1):
+        for index in range(steps):
             time = grid[index].expand(batch_size)
             next_time = grid[index + 1].expand(batch_size)
-            velocity = velocity_function(state, time)
-            if not isinstance(velocity, Tensor):
-                raise TypeError("velocity_function must return a torch.Tensor")
-            if velocity.shape != state.shape:
-                raise ValueError(
-                    f"velocity_function output must match the current state shape, got {tuple(velocity.shape)} versus {tuple(state.shape)}"
-                )
-            state = self.euler_step(state, velocity, time, next_time)
+            with torch.set_grad_enabled(grad_enabled and index >= first_grad_step):
+                velocity = velocity_function(state, time)
+                if not isinstance(velocity, Tensor):
+                    raise TypeError("velocity_function must return a torch.Tensor")
+                if velocity.shape != state.shape:
+                    raise ValueError(
+                        "velocity_function output must match the current state shape, "
+                        f"got {tuple(velocity.shape)} versus {tuple(state.shape)}"
+                    )
+                state = self.euler_step(state, velocity, time, next_time)
             states.append(state)
         return EulerSampleResult(
             final_state=state,
             states=torch.stack(states, dim=1),
             times=grid,
-            num_model_evaluations=grid.numel() - 1,
+            num_model_evaluations=steps,
         )
 
+    # A concise alias used by inference code.
     sample = euler_sample
 
 
-__all__ = ["EulerSampleResult", "RectifiedFlowScheduler", "RectifiedFlowTrainingPair"]
+__all__ = [
+    "EulerSampleResult",
+    "RectifiedFlowScheduler",
+    "RectifiedFlowTrainingPair",
+]

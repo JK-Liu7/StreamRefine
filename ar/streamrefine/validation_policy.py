@@ -33,7 +33,8 @@ from dataclasses import dataclass
 import math
 from typing import Any, Iterable, Mapping, Sequence
 
-DEPLOYMENT_METHOD_MODES = frozenset({"fixed_k", "anatomy_aware"})
+from streamrefine.config import METHOD_MODES as DEPLOYMENT_METHOD_MODES
+
 DEFAULT_METRIC_NAMES = ("mae", "psnr", "ssim")
 
 
@@ -138,10 +139,9 @@ def deployment_stop_step(
 ) -> int:
     """Return the one-indexed deterministic deployment stop step.
 
-    ``fixed_k`` ignores all learned scores and always returns ``k_max``.  Every other
-    mode stops at the first non-terminal score at or below the configured threshold;
-    the last step is forced.  Training-only sentinel exploration and policy warmup are
-    intentionally not parameters of this function.
+    Fixed-K Refine always returns k_max. StreamRefine stops at the first score
+    at or below the configured threshold, or at k_max if necessary. Sentinel
+    exploration and warmup apply only during training.
     """
     scores = _numeric_sequence(benefit_scores, "benefit_scores")
     horizon = len(scores) if k_max is None else int(k_max)

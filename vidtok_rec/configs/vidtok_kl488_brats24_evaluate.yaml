@@ -1,0 +1,44 @@
+experiment:
+  seed: 2026
+data:
+  dataset: BraTS24
+  data_root: data/brats24
+  cache_dir: result/preprocessing/brats24
+  label_dir: null
+  train_datalist: data/manifests/brats24_train.json
+  val_datalist: data/manifests/brats24_val.json
+  cohorts:
+  - BraTS24-GLI
+  - BraTS24-MET
+  - BraTS24-PED
+  modalities:
+  - t1c
+  - t1n
+  - t2f
+  - t2w
+  image_key: image
+  label_key: label
+  full_spatial_size_hwd:
+  - 256
+  - 256
+  - 128
+  crop_size_hwd:
+  - 96
+  - 96
+  - 16
+  divisible_k_hwd:
+  - 8
+  - 8
+  - 4
+  val_fraction: 0.2
+  allow_label_fallback_from_image: false
+  allow_smaller: false
+  image_threshold: -0.99
+  orientation: RAS
+  normalization:
+    type: percentile_to_minus1_1
+    percentile_low: 0.5
+    percentile_high: 99.5
+    output_range:
+    - -1.0
+    - 1.0

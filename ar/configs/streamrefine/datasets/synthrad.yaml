@@ -1,9 +1,13 @@
+model:
+  depth: 8
+  hidden_size: 384
 data:
   dataset: synthrad
   pair: mr_to_ct
   supported_pairs:
   - mr_to_ct
   - cbct_to_ct
+  - ct_to_mr
   train_manifest: result/streamrefine_latents/synthrad/pair_manifest_train.jsonl
   val_manifest: result/streamrefine_latents/synthrad/pair_manifest_val.jsonl
   test_manifest: ''

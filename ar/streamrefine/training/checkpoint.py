@@ -13,13 +13,6 @@ from typing import Any, Mapping
 from streamrefine.config import canonical_config_json, config_fingerprint
 
 CHECKPOINT_VERSION = "streamrefine_checkpoint_v1"
-INITIALIZATION_PROVENANCE_KEYS = (
-    "latent_statistics_sha256",
-    "tokenizer_checkpoint_sha256",
-    "tokenizer_config_sha256",
-    "generation_contract_sha256",
-    "cache_schema",
-)
 
 
 class CheckpointCompatibilityError(RuntimeError):
@@ -71,32 +64,6 @@ def assert_compatible(actual: Mapping[str, Any], expected: Mapping[str, Any]) ->
         )
 
 
-def assert_initialization_compatible(
-    actual: Mapping[str, Any], expected: Mapping[str, Any]
-) -> None:
-    """Allow method/calibration changes while binding model and cache identity."""
-    for key in ("model_geometry", "dataset", "pair", "cache_schema"):
-        if actual.get(key) != expected.get(key):
-            raise CheckpointCompatibilityError(
-                f"Initialization checkpoint is incompatible in {key}"
-            )
-    actual_provenance = actual.get("provenance")
-    expected_provenance = expected.get("provenance")
-    if not isinstance(actual_provenance, Mapping) or not isinstance(
-        expected_provenance, Mapping
-    ):
-        raise CheckpointCompatibilityError("Initialization checkpoint lacks provenance")
-    mismatches = [
-        key
-        for key in INITIALIZATION_PROVENANCE_KEYS
-        if actual_provenance.get(key) != expected_provenance.get(key)
-    ]
-    if mismatches:
-        raise CheckpointCompatibilityError(
-            "Initialization checkpoint provenance differs in: " + ", ".join(mismatches)
-        )
-
-
 def checkpoint_weight_identity(path: str | Path, *, use_ema: bool) -> str:
     checkpoint_path = Path(path).expanduser().resolve(strict=False)
     if not checkpoint_path.is_file():
@@ -107,25 +74,6 @@ def checkpoint_weight_identity(path: str | Path, *, use_ema: bool) -> str:
             digest.update(chunk)
     kind = "ema" if bool(use_ema) else "model"
     return f"sha256:{digest.hexdigest()}:weights={kind}"
-
-
-def _initialization_model_state(
-    checkpoint: Mapping[str, Any], *, use_ema: bool
-) -> Mapping[str, Any]:
-    if not use_ema:
-        state = checkpoint.get("model")
-        if not isinstance(state, Mapping):
-            raise CheckpointCompatibilityError("Checkpoint model state is malformed")
-        return state
-    ema = checkpoint.get("ema")
-    if not isinstance(ema, Mapping):
-        raise CheckpointCompatibilityError(
-            "train.init_use_ema=true but initialization checkpoint contains no EMA"
-        )
-    shadow, nonfloating = (ema.get("shadow"), ema.get("nonfloating"))
-    if not isinstance(shadow, Mapping) or not isinstance(nonfloating, Mapping):
-        raise CheckpointCompatibilityError("Initialization checkpoint EMA is malformed")
-    return {**dict(nonfloating), **dict(shadow)}
 
 
 def capture_rng_state() -> dict[str, Any]:
@@ -254,11 +202,8 @@ def resolve_checkpoint_action(
     output_dir: str | Path,
     expected_compatibility: Mapping[str, Any],
     explicit_resume: str | Path | None = None,
-    init_checkpoint: str | Path | None = None,
     auto_resume: bool = True,
 ) -> CheckpointAction:
-    if explicit_resume and init_checkpoint:
-        raise ValueError("--resume and --init-checkpoint are mutually exclusive")
     if explicit_resume:
         path = Path(explicit_resume).expanduser().resolve(strict=False)
         if not path.is_file():
@@ -285,17 +230,8 @@ def resolve_checkpoint_action(
         if incompatible:
             details = "; ".join((f"{path}: {reason}" for path, reason in incompatible))
             raise CheckpointCompatibilityError(
-                f"Auto-resume checkpoint candidates exist but none is compatible. Use a new output directory, or pass --no-auto-resume only when an intentional fresh/initialization overwrite is desired. {details}"
+                f"Auto-resume checkpoint candidates exist but none is compatible. Use a new output directory, or pass --no-auto-resume only when you intend to start over. {details}"
             )
-    if init_checkpoint:
-        path = Path(init_checkpoint).expanduser().resolve(strict=False)
-        if not path.is_file():
-            raise FileNotFoundError(f"Initialization checkpoint does not exist: {path}")
-        header = load_checkpoint_header(path)
-        assert_initialization_compatible(
-            dict(header["compatibility"]), dict(expected_compatibility)
-        )
-        return CheckpointAction("initialize", path)
     return CheckpointAction("fresh", None)
 
 
@@ -326,19 +262,4 @@ def restore_training_checkpoint(
         if target is not None:
             target.load_state_dict(saved)
     restore_rng_state(value["rng_state"])
-    return value
-
-
-def initialize_model_checkpoint(
-    path: str | Path,
-    *,
-    model: Any,
-    expected_compatibility: Mapping[str, Any],
-    use_ema: bool = False,
-) -> dict[str, Any]:
-    value = _torch_load(Path(path), map_location="cpu")
-    assert_initialization_compatible(value["compatibility"], expected_compatibility)
-    model.load_state_dict(
-        _initialization_model_state(value, use_ema=bool(use_ema)), strict=True
-    )
     return value

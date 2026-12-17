@@ -1,0 +1,17 @@
+{
+  "defaults_from": "diffusion.yaml",
+  "project": {"experiment": "streamrefine_dmd"},
+  "dmd": {
+    "teacher_checkpoint": "",
+    "backprop_steps": 1,
+    "time_min": 0.02,
+    "time_max": 0.98,
+    "normalizer_floor": 0.00001,
+    "fake_learning_rate": 0.00005,
+    "lambda_aux": 0.2
+  },
+  "rollout": {"refinement_start": "previous_state"},
+  "losses": {"flow_weight": 1.0, "latent_l1_weight": 1.0, "stop_weight": 1.0},
+  "benefit": {"lambda_compute": 0.1},
+  "train": {"learning_rate": 0.00005}
+}

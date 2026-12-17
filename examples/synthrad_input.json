@@ -1,0 +1,130 @@
+[
+  {
+    "case_id": "mr_001",
+    "split": "train",
+    "modality": "mr",
+    "image_path": "mr_001/mr.nii.gz",
+    "task": "Task1",
+    "anatomy": "AB"
+  },
+  {
+    "case_id": "mr_001",
+    "split": "train",
+    "modality": "ct",
+    "image_path": "mr_001/ct.nii.gz",
+    "task": "Task1",
+    "anatomy": "AB"
+  },
+  {
+    "case_id": "mr_002",
+    "split": "train",
+    "modality": "mr",
+    "image_path": "mr_002/mr.nii.gz",
+    "task": "Task1",
+    "anatomy": "AB"
+  },
+  {
+    "case_id": "mr_002",
+    "split": "train",
+    "modality": "ct",
+    "image_path": "mr_002/ct.nii.gz",
+    "task": "Task1",
+    "anatomy": "AB"
+  },
+  {
+    "case_id": "mr_003",
+    "split": "train",
+    "modality": "mr",
+    "image_path": "mr_003/mr.nii.gz",
+    "task": "Task1",
+    "anatomy": "AB"
+  },
+  {
+    "case_id": "mr_003",
+    "split": "train",
+    "modality": "ct",
+    "image_path": "mr_003/ct.nii.gz",
+    "task": "Task1",
+    "anatomy": "AB"
+  },
+  {
+    "case_id": "mr_004",
+    "split": "val",
+    "modality": "mr",
+    "image_path": "mr_004/mr.nii.gz",
+    "task": "Task1",
+    "anatomy": "AB"
+  },
+  {
+    "case_id": "mr_004",
+    "split": "val",
+    "modality": "ct",
+    "image_path": "mr_004/ct.nii.gz",
+    "task": "Task1",
+    "anatomy": "AB"
+  },
+  {
+    "case_id": "cbct_001",
+    "split": "train",
+    "modality": "cbct",
+    "image_path": "cbct_001/cbct.nii.gz",
+    "task": "Task2",
+    "anatomy": "HN"
+  },
+  {
+    "case_id": "cbct_001",
+    "split": "train",
+    "modality": "ct",
+    "image_path": "cbct_001/ct.nii.gz",
+    "task": "Task2",
+    "anatomy": "HN"
+  },
+  {
+    "case_id": "cbct_002",
+    "split": "train",
+    "modality": "cbct",
+    "image_path": "cbct_002/cbct.nii.gz",
+    "task": "Task2",
+    "anatomy": "HN"
+  },
+  {
+    "case_id": "cbct_002",
+    "split": "train",
+    "modality": "ct",
+    "image_path": "cbct_002/ct.nii.gz",
+    "task": "Task2",
+    "anatomy": "HN"
+  },
+  {
+    "case_id": "cbct_003",
+    "split": "train",
+    "modality": "cbct",
+    "image_path": "cbct_003/cbct.nii.gz",
+    "task": "Task2",
+    "anatomy": "HN"
+  },
+  {
+    "case_id": "cbct_003",
+    "split": "train",
+    "modality": "ct",
+    "image_path": "cbct_003/ct.nii.gz",
+    "task": "Task2",
+    "anatomy": "HN"
+  },
+  {
+    "case_id": "cbct_004",
+    "split": "val",
+    "modality": "cbct",
+    "image_path": "cbct_004/cbct.nii.gz",
+    "task": "Task2",
+    "anatomy": "HN"
+  },
+  {
+    "case_id": "cbct_004",
+    "split": "val",
+    "modality": "ct",
+    "image_path": "cbct_004/ct.nii.gz",
+    "task": "Task2",
+    "anatomy": "HN"
+  }
+]

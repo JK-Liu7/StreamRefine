@@ -44,6 +44,7 @@ def resolve_runtime_paths(config: Mapping[str, Any]) -> dict[str, Any]:
         "config",
         "config_path",
         "checkpoint",
+        "teacher_checkpoint",
         "ckpt_path",
         "data_root",
         "label_dir",

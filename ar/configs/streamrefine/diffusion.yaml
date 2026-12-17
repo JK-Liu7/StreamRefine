@@ -1,0 +1,14 @@
+{
+  "model": {"gradient_checkpointing": true},
+  "train": {
+    "batch_size_per_gpu": 2,
+    "grad_accumulation": 3,
+    "gradient_clip_norm": 1.0
+  },
+  "inference": {"window_size_dhw": [24, 24, 24]},
+  "dataset_overrides": {
+    "brats24": {"model": {"depth": 12, "hidden_size": 512}},
+    "synthrad": {"model": {"depth": 8, "hidden_size": 384}, "train": {"grad_accumulation": 4}},
+    "autopet": {"model": {"depth": 8, "hidden_size": 512}}
+  }
+}

@@ -1,0 +1,58 @@
+[
+  {
+    "case_id": "fdg_001",
+    "split": "train",
+    "modality": "ct",
+    "image_path": "fdg_001/ct.nii.gz",
+    "tracer": "FDG"
+  },
+  {
+    "case_id": "fdg_001",
+    "split": "train",
+    "modality": "pet",
+    "image_path": "fdg_001/pet.nii.gz",
+    "tracer": "FDG"
+  },
+  {
+    "case_id": "fdg_002",
+    "split": "train",
+    "modality": "ct",
+    "image_path": "fdg_002/ct.nii.gz",
+    "tracer": "FDG"
+  },
+  {
+    "case_id": "fdg_002",
+    "split": "train",
+    "modality": "pet",
+    "image_path": "fdg_002/pet.nii.gz",
+    "tracer": "FDG"
+  },
+  {
+    "case_id": "fdg_003",
+    "split": "train",
+    "modality": "ct",
+    "image_path": "fdg_003/ct.nii.gz",
+    "tracer": "FDG"
+  },
+  {
+    "case_id": "fdg_003",
+    "split": "train",
+    "modality": "pet",
+    "image_path": "fdg_003/pet.nii.gz",
+    "tracer": "FDG"
+  },
+  {
+    "case_id": "fdg_004",
+    "split": "val",
+    "modality": "ct",
+    "image_path": "fdg_004/ct.nii.gz",
+    "tracer": "FDG"
+  },
+  {
+    "case_id": "fdg_004",
+    "split": "val",
+    "modality": "pet",
+    "image_path": "fdg_004/pet.nii.gz",
+    "tracer": "FDG"
+  }
+]

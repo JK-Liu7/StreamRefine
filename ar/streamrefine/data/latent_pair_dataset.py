@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 import torch
 from torch.utils.data import DataLoader, Dataset, default_collate, get_worker_info
+from streamrefine.config import DATASET_PAIRS
 from .latent_window_sampler import (
     DEFAULT_WINDOW_DHW,
     crop_aligned_pair,
@@ -20,16 +21,10 @@ from .preprocess_medical import (
 )
 
 TRANSLATION_PAIRS: dict[str, tuple[tuple[str, str], ...]] = {
-    "brats24": (
-        ("t2w", "t2f"),
-        ("t1c", "t1n"),
-        ("t2f", "t2w"),
-        ("t1n", "t2w"),
-        ("t1n", "t1c"),
-    ),
-    "synthrad": (("mr", "ct"), ("cbct", "ct")),
-    "autopet": (("ct", "pet"),),
+    dataset: tuple(tuple(pair.split("_to_", 1)) for pair in pairs)
+    for dataset, pairs in DATASET_PAIRS.items()
 }
+
 _SUCCESS_STATUSES = {
     "",
     "ok",
