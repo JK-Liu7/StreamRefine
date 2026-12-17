@@ -152,3 +152,15 @@ python ar/infer_sliding_window_streamrefine.py \
 ```
 
 The refiner generates from the source volume alone. Evaluation uses the paired target and writes `summary.json`, `metrics.jsonl` and preview images.
+
+## 📜 Licence
+
+We release the StreamRefine source code under the [Apache License 2.0](LICENSE). Third-party components retain their original licences.
+
+## 🙏 Acknowledgements
+
+We thank the [MONAI](https://github.com/Project-MONAI/MONAI) and [VidTok](https://github.com/microsoft/VidTok) teams for the tools we use to preprocess and encode 3D medical images. We also thank the authors of [CausVid](https://github.com/tianweiy/CausVid) and [Self Forcing](https://github.com/guandeh17/Self-Forcing) for sharing their training code.
+
+## 📮 Contact
+
+For implementation questions or bug reports, please [open an issue](https://github.com/JK-Liu7/StreamRefine/issues). For feedback or research collaborations, contact Junkai Liu at [jxl1920@student.bham.ac.uk](mailto:jxl1920@student.bham.ac.uk) or [liujk1997@gmail.com](mailto:liujk1997@gmail.com).
