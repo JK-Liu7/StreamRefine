@@ -1,20 +1,31 @@
+<div align="center">
+
 # <picture><source media="(prefers-reduced-motion: reduce)" srcset="assets/icon.svg#still"><img src="assets/icon.svg" width="40" height="40" align="top" alt=""></picture> StreamRefine
 
-**StreamRefine** is a Continue-to-Check framework for **adaptive iterative 3D medical image translation**.
+## Learning When to Stop by Occasionally Continuing<br>in Medical Image Translation
 
-Our core idea is to treat learned stopping as both a **computation decision** and a **learning decision**. If training stops whenever the model proposes stopping, later refinement states are no longer observed or directly supervised. StreamRefine therefore occasionally continues beyond proposed stops, allowing the same trajectories to teach both **when to stop** and **how to refine further**.
+<h3><img src="assets/iclr.svg" width="32" height="27" align="top" alt=""> ICLR 2027</h3>
 
-<p align="center">
-  <img src="assets/teaser.png" alt="StreamRefine teaser" width="800">
+<p>
+  <img src="https://img.shields.io/badge/arXiv-B31B1B?style=for-the-badge&amp;logo=arxiv&amp;logoColor=white" alt="arXiv">
+  <a href="https://streamrefine.github.io/"><img src="https://img.shields.io/badge/Project%20Page-Website-4F70C9?style=for-the-badge&amp;labelColor=555555" alt="Project page"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-8059BD?style=for-the-badge&amp;labelColor=555555" alt="Apache License 2.0"></a>
 </p>
 
-StreamRefine combines three key components.
+[Junkai&nbsp;Liu](https://junkailiu7.github.io/)<sup>1</sup>,&nbsp;[Xiyuan&nbsp;Wang](https://openreview.net/profile?id=~Xiyuan_Wang4)<sup>2</sup>,
+[Anghong&nbsp;Du](https://scholar.google.com/citations?user=TMRAu_kAAAAJ)<sup>1</sup>,&nbsp;[Le&nbsp;Zhang](https://scholar.google.com/citations?hl=en&user=gpbEdHEAAAAJ)<sup>1</sup>
 
-- 🌊 **Stream Refinement**, which models translation as an autoregressive stream of successive 3D refinement states
-- 📈 **Continue Benefit**, which estimates whether further refinement remains worthwhile
-- 🔁 **Continue-to-Check**, which occasionally continues beyond proposed stops during training
+<sup>1</sup>School of Engineering, University&nbsp;of&nbsp;Birmingham<br>
+<sup>2</sup>School of Biological Science and Medical&nbsp;Engineering, Southeast&nbsp;University
 
-By learning stopping and refinement together, StreamRefine improves the quality–efficiency trade-off while avoiding unnecessary refinement.
+**StreamRefine** learns **when to stop** and **how to refine further** in 3D medical image translation.<br>
+During training, Continue-to-Check occasionally runs extra steps to test whether stopping was premature.
+
+</div>
+
+<p align="center">
+  <img src="assets/teaser.png" alt="StreamRefine occasionally continues past a proposed stop during training so later steps can improve and the model can learn when to stop." width="800">
+</p>
 
 ## 🔎 Overview
 
@@ -28,66 +39,39 @@ StreamRefine addresses this by **occasionally continuing after a proposed stop**
   <img src="assets/framework.png" alt="StreamRefine framework" width="800">
 </p>
 
-## 💡 Key Ideas
+## 💡 Key Ideas and Features
 
 <table>
   <thead>
     <tr>
       <th align="left" width="34%">Component</th>
-      <th align="left">Description</th>
+      <th align="left">How it works</th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td>🌊 <b>3D Stream Refinement</b></td>
-      <td>Represents translation as a sequence of complete 3D latent refinement states, where each new state is conditioned on the source and previous model predictions.</td>
+      <td>Each step refines the full 3D latent volume using the source image and earlier predictions.</td>
     </tr>
     <tr>
       <td>📈 <b>Continue Benefit</b></td>
-      <td>Measures whether future refinement remains worthwhile by balancing translation improvement, anatomy-related structural change, and computation cost.</td>
+      <td>The training target weighs gains in translation quality against computational cost and anatomical changes estimated with a lightweight structural proxy.</td>
     </tr>
     <tr>
       <td>🔁 <b>Continue-to-Check</b></td>
-      <td>Occasionally overrides proposed stops during training so that later outcomes can supervise both the stopping head and otherwise skipped refinements.</td>
-    </tr>
-  </tbody>
-</table>
-
-Together, these components let StreamRefine learn case-dependent stopping without giving up the opportunity to learn useful later refinements.
-
-## ✨ Features
-
-<table>
-  <thead>
-    <tr>
-      <th align="left" width="34%">Feature</th>
-      <th align="left">Description</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td>🧠 <b>Adaptive stopping</b></td>
-      <td>Predicts when further refinement is no longer worthwhile instead of using one fixed number of steps for every case.</td>
-    </tr>
-    <tr>
-      <td>🫀 <b>Anatomy-aware decisions</b></td>
-      <td>Uses a lightweight structural proxy when constructing the stopping target so that refinement quality is balanced against unnecessary anatomical change.</td>
-    </tr>
-    <tr>
-      <td>🔁 <b>Later-refinement learning</b></td>
-      <td>Continued trajectories directly train refinement states that naive stopping would otherwise skip.</td>
+      <td>During training, the model occasionally continues past a proposed stop. The extra steps train the refiner and show the stopping head whether continuing helped.</td>
     </tr>
     <tr>
       <td>⚖️ <b>Reach correction</b></td>
-      <td>Reweights losses for later states according to how often they are reached under stochastic continuation.</td>
+      <td>Training reweights the loss at each later step to account for the probability of reaching it.</td>
     </tr>
     <tr>
-      <td>🚫 <b>GT-free inference</b></td>
-      <td>The refiner uses its predicted Continue Benefit to decide when to stop without access to the target volume.</td>
+      <td>🧠 <b>Adaptive stopping</b></td>
+      <td>At inference, the model uses the predicted Continue Benefit to decide when to stop for each case without access to the target volume.</td>
     </tr>
     <tr>
       <td>🪟 <b>Whole-volume inference</b></td>
-      <td>Supports synchronized sliding-window generation with shared volume-level stopping and KV caching.</td>
+      <td>All sliding windows advance together and share one stopping decision for the volume. KV caching lets the model reuse past computations.</td>
     </tr>
   </tbody>
 </table>
@@ -164,3 +148,5 @@ We thank the [MONAI](https://github.com/Project-MONAI/MONAI) and [VidTok](https:
 ## 📮 Contact
 
 For implementation questions or bug reports, please [open an issue](https://github.com/JK-Liu7/StreamRefine/issues). For feedback or research collaborations, contact Junkai Liu at [jxl1920@student.bham.ac.uk](mailto:jxl1920@student.bham.ac.uk) or [liujk1997@gmail.com](mailto:liujk1997@gmail.com).
+
+## 🔗 Citation
