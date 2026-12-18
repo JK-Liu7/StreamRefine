@@ -7,9 +7,9 @@
 <h3><img src="assets/iclr.svg" width="32" height="27" align="top" alt=""> ICLR 2027</h3>
 
 <p>
-  <img src="https://img.shields.io/badge/arXiv-B31B1B?style=for-the-badge&amp;logo=arxiv&amp;logoColor=white" alt="arXiv">
-  <a href="https://streamrefine.github.io/"><img src="https://img.shields.io/badge/Project%20Page-Website-4F70C9?style=for-the-badge&amp;labelColor=555555" alt="Project page"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-8059BD?style=for-the-badge&amp;labelColor=555555" alt="Apache License 2.0"></a>
+  <img src="https://img.shields.io/badge/arXiv-CE4369?style=for-the-badge&amp;logo=arxiv&amp;logoColor=white" alt="arXiv">
+  <a href="https://streamrefine.github.io/"><img src="https://img.shields.io/badge/Project%20Page-Website-3F68C7?style=for-the-badge&amp;labelColor=474C63" alt="Project page"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-7869B5?style=for-the-badge&amp;labelColor=474C63" alt="Apache License 2.0"></a>
 </p>
 
 [Junkai&nbsp;Liu](https://junkailiu7.github.io/)<sup>1</sup>,&nbsp;[Xiyuan&nbsp;Wang](https://openreview.net/profile?id=~Xiyuan_Wang4)<sup>2</sup>,
@@ -27,25 +27,35 @@ During training, Continue-to-Check occasionally runs extra steps to test whether
   <img src="assets/teaser.png" alt="StreamRefine occasionally continues past a proposed stop during training so later steps can improve and the model can learn when to stop." width="800">
 </p>
 
+## 📑 Table of Contents
+
+- [🔎 Overview](#-overview)
+- [💡 How StreamRefine Works](#-how-streamrefine-works)
+- [📊 Experimental Scope](#-experimental-scope)
+- [📂 Data](#-data)
+- [🚀 Quick Start](#-quick-start)
+- [📜 Licence](#-licence)
+- [🙏 Acknowledgements](#-acknowledgements)
+- [📮 Contact](#-contact)
+- [🔗 Citation](#-citation)
+
 ## 🔎 Overview
 
-Iterative medical image translation can benefit from multiple refinement steps, but different cases may require different amounts of computation. A fixed refinement horizon can therefore either stop too early or refine longer than necessary.
+**Would another step improve this scan?** If training always stops at step two, the model never learns what step three could do.
 
-When a trajectory stops during training, later refinements receive no direct supervision. This also hides the evidence the model needs to learn whether stopping was the right decision.
-
-StreamRefine addresses this by **occasionally continuing after a proposed stop**. These continued trajectories reveal whether additional refinement would still be useful and simultaneously provide supervision for otherwise skipped later refinements.
+**Continue-to-Check** sometimes takes that extra step during training. In MRI-to-CT translation, StreamRefine compares both predictions with the real CT to learn whether continuing helped. At inference, it needs only the MRI and its own predictions to decide when to stop.
 
 <p align="center">
   <img src="assets/framework.png" alt="StreamRefine framework" width="800">
 </p>
 
-## 💡 Key Ideas and Features
+## 💡 How StreamRefine Works
 
 <table>
   <thead>
     <tr>
       <th align="left" width="34%">Component</th>
-      <th align="left">How it works</th>
+      <th align="left">Role</th>
     </tr>
   </thead>
   <tbody>
@@ -62,10 +72,6 @@ StreamRefine addresses this by **occasionally continuing after a proposed stop**
       <td>During training, the model occasionally continues past a proposed stop. The extra steps train the refiner and show the stopping head whether continuing helped.</td>
     </tr>
     <tr>
-      <td>⚖️ <b>Reach correction</b></td>
-      <td>Training reweights the loss at each later step to account for the probability of reaching it.</td>
-    </tr>
-    <tr>
       <td>🧠 <b>Adaptive stopping</b></td>
       <td>At inference, the model uses the predicted Continue Benefit to decide when to stop for each case without access to the target volume.</td>
     </tr>
@@ -78,37 +84,66 @@ StreamRefine addresses this by **occasionally continuing after a proposed stop**
 
 ## 📊 Experimental Scope
 
-StreamRefine is evaluated on **10 translation tasks across 3 datasets**.
+We compare **8 methods** on **10 translation tasks** across **3 datasets**. The [interactive results](https://streamrefine.github.io/#results) show how image quality and computation vary by task.
 
-| Dataset | Ordered task IDs | DiT depth × width | Batch per GPU × accumulation |
-| --- | --- | --- | --- |
-| BraTS 2024 | `t2w_to_t2f`, `t1c_to_t1n`, `t2f_to_t2w`, `t1n_to_t2w`, `t1n_to_t1c` | 12 × 512 | 2 × 3 |
-| SynthRAD 2025 | `mr_to_ct`, `cbct_to_ct`, `ct_to_mr` | 8 × 384 | 2 × 4 |
-| AutoPET | `ct_to_pet`, `pet_to_ct` | 8 × 512 | 2 × 3 |
+- **Image quality.** We measure PSNR, SSIM and FID across all ten tasks.
+- **Tumor detail.** On BraTS, we measure PSNR and SSIM inside tumors and use Dice scores to evaluate tumor segmentation.
+- **Stopping and efficiency.** We count refinement steps and check whether continuing past the chosen stop would have improved the prediction.
 
-`mr` denotes MRI, `t2f` denotes T2-FLAIR, and `t1c` denotes contrast-enhanced T1.
+## 📂 Data
 
-The experiments evaluate **translation quality**, **tumor/lesion ROI reconstruction**, **downstream segmentation**, and **computational efficiency**, together with mechanism analyses of later-refinement learning and stopping decisions.
+Choose a dataset and download the scans for your task. A double arrow (↔) counts as two tasks, one in each direction.
 
-## 🛠️ Usage
+| Dataset | Tasks | Resources |
+| --- | --- | --- |
+| [**BraTS 2024**](https://www.synapse.org/Synapse:syn53708249/wiki/626323) | T2w ↔ T2f, T1n ↔ T1c, T1n → T2w | [Download](https://www.synapse.org/Synapse:syn64952546) · [JSON](ar/configs/cache/examples/brats24_input.json) · [YAML](ar/configs/cache/brats24_vidtok_kl16_mean.yaml) |
+| [**SynthRAD 2025**](https://synthrad2025.grand-challenge.org/synthrad2025/) | MRI ↔ CT, CBCT → CT | [Download](https://zenodo.org/records/15373853) · [JSON](ar/configs/cache/examples/synthrad_input.json) · [YAML](ar/configs/cache/synthrad_vidtok_kl16_mean.yaml) |
+| [**AutoPET**](https://autopet.org/autopetiii.html#Database) | CT ↔ PET | [Download](https://doi.org/10.57754/FDAT.rdkqd-wdh87) · [JSON](ar/configs/cache/examples/autopet_input.json) · [YAML](ar/configs/cache/autopet_vidtok_kl16_mean.yaml) |
+
+In BraTS, T1n and T1c are pre- and post-contrast T1 scans. T2w is T2-weighted MRI and T2f is T2-FLAIR.
+
+1. **Create one JSON manifest per dataset.** Start from the linked JSON example. Give each modality its own entry. Aligned scans from the same case share a `case_id` and `split`. Keep each patient in either `train` or `val`.
+2. **Set the paths in the matching YAML file.** Point `data.manifest` to the JSON file and `data.data_root` to the directory that contains the scans. Each `image_path` is relative to that directory.
+
+<details>
+<summary>Example manifest entries for a BraTS T2w → T2f pair</summary>
+
+```json
+[
+  {
+    "case_id": "gli_001",
+    "split": "train",
+    "modality": "t2w",
+    "image_path": "gli_001/t2w.nii.gz",
+    "cohort": "BraTS24-GLI"
+  },
+  {
+    "case_id": "gli_001",
+    "split": "train",
+    "modality": "t2f",
+    "image_path": "gli_001/t2f.nii.gz",
+    "cohort": "BraTS24-GLI"
+  }
+]
+```
+
+</details>
+
+## 🚀 Quick Start
 
 ### 1. Setup
 
-Use Python 3.11 with matching PyTorch and torchvision builds. Run these commands from the repository root.
+Use Python 3.11 with compatible PyTorch and torchvision builds. Run all commands from the repository root.
 
 ```bash
 python -m pip install -r requirements.txt
-git clone https://github.com/microsoft/VidTok.git external/VidTok
-git -C external/VidTok checkout 6b18d25edbccbb5ca967750b489f69aa3616aa9d
 ```
 
-Save the [VidTok KL-16 checkpoint](https://huggingface.co/microsoft/VidTok/blob/main/checkpoints/vidtok_kl_noncausal_488_16chn.ckpt) as `checkpoints/vidtok_kl_noncausal_488_16chn.ckpt`.
+Place the [VidTok source](https://github.com/microsoft/VidTok/tree/6b18d25edbccbb5ca967750b489f69aa3616aa9d) in `external/VidTok/` and save the [KL-16 checkpoint](https://huggingface.co/microsoft/VidTok/blob/main/checkpoints/vidtok_kl_noncausal_488_16chn.ckpt) as `checkpoints/vidtok_kl_noncausal_488_16chn.ckpt`.
 
-### 2. Prepare the data
+### 2. Cache the latent volumes
 
-Create a JSON manifest from the [examples](ar/configs/cache/examples/). Give aligned modalities the same `case_id` and keep subjects separate across `train` and `val`. Set `data.manifest` and `data.data_root` in the [cache configuration](ar/configs/cache/) for your dataset.
-
-Cache each dataset once. Use `brats24`, `synthrad` or `autopet`.
+After [preparing the data](#-data), run this once per dataset. Set `--dataset` to `brats24`, `synthrad` or `autopet`.
 
 ```bash
 python ar/tools/precompute_vidtok_kl_mean_latents.py --dataset brats24 --split all \
@@ -117,7 +152,7 @@ python ar/tools/precompute_vidtok_kl_mean_latents.py --dataset brats24 --split a
 
 ### 3. Train StreamRefine
 
-For each translation task, train the teacher first and pass its checkpoint to StreamRefine. This example translates T2w to T2-FLAIR on BraTS 2024.
+Run `python ar/train_teacher.py --list-tasks` to see all task IDs. For each task, train the teacher first and pass its checkpoint to StreamRefine. This example translates T2w to T2-FLAIR on BraTS 2024.
 
 ```bash
 python ar/train_teacher.py --task t2w_to_t2f
