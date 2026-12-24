@@ -1,0 +1,30 @@
+{
+  "defaults_from": "diffusion.yaml",
+  "project": {
+    "experiment": "streamrefine_teacher",
+    "output_root": "result/streamrefine_teacher"
+  },
+  "teacher": {
+    "validation_source": "holdout",
+    "holdout_fraction": 0.05,
+    "validation_times": [0.125, 0.375, 0.625, 0.875],
+    "validation_seed": 2718
+  },
+  "method": {"policy_warmup_steps": 0},
+  "rollout": {"k_max": 1, "inner_steps": 1, "refinement_start": "noise", "sync_flow_time_across_ranks": false},
+  "diagnostics": {"trajectory": {"enabled": false}},
+  "benefit": {"translation_metric": "latent_mae"},
+  "losses": {"flow_weight": 1.0, "latent_l1_weight": 0.0, "stop_weight": 0.0},
+  "train": {
+    "learning_rate": 0.0001,
+    "weight_decay": 0.01,
+    "warmup_steps": 2000,
+    "max_steps": 100000,
+    "ema": true,
+    "ema_decay": 0.9995,
+    "checkpoint_every": 2000,
+    "validate_every": 2000,
+    "log_every": 100
+  },
+  "validation": {"fixed_k": 1, "max_cases": 32, "selection_metric": "velocity_mse", "compute_anatomy": false}
+}

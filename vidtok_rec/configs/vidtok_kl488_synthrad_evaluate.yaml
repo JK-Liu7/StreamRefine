@@ -1,0 +1,40 @@
+experiment:
+  seed: 2026
+data:
+  dataset: SynthRAD
+  data_root: data/synthrad
+  cache_dir: result/preprocessing/synthrad
+  train_datalist: data/manifests/synthrad_train.json
+  val_datalist: data/manifests/synthrad_val.json
+  tasks:
+  - Task1
+  - Task2
+  anatomies:
+  - AB
+  - HN
+  - TH
+  modalities:
+  - CT
+  - MRI
+  - CBCT
+  image_key: image
+  label_key: label
+  crop_size_hwd:
+  - 96
+  - 96
+  - 16
+  divisible_k_hwd:
+  - 8
+  - 8
+  - 4
+  val_fraction: 0.2
+  allow_smaller: false
+  image_threshold: -0.99
+  orientation: RAS
+  normalization:
+    type: modality_specific
+    percentile_low: 0.5
+    percentile_high: 99.5
+    output_range:
+    - -1.0
+    - 1.0

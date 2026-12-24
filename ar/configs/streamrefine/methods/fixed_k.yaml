@@ -1,0 +1,6 @@
+method:
+  mode: fixed_k
+  policy_warmup_steps: 10000
+benefit:
+  auto_calibration:
+    enabled: false
